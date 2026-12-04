@@ -94,46 +94,47 @@
         style.id = STYLE_ID;
         style.textContent = `
             #${CONTAINER_ID} {
-                margin: 2em 1.5em 1.5em 0;
-                padding: 0.9em 1.2em;
-                max-width: 720px;
-                border: 1px solid rgba(255, 255, 255, 0.14);
-                border-radius: 4px;
-                background: rgba(255, 255, 255, 0.025);
+                margin: 1.25em 0 1.4em;
+                padding: 0.9em 0 0.7em;
+                width: 100%;
+                box-sizing: border-box;
+                border-top: 1px solid var(--jf-palette-divider, hsla(0, 0%, 100%, 0.12));
                 display: flex;
                 flex-wrap: wrap;
                 align-items: center;
                 justify-content: space-between;
-                gap: 0.75em 1.25em;
+                gap: 0.6em 1.25em;
                 font-size: 0.92em;
+                position: relative;
             }
             #${CONTAINER_ID} .subloom-left {
                 display: inline-flex;
                 flex-wrap: wrap;
                 align-items: center;
-                gap: 0.55em;
+                gap: 0.5em;
             }
             #${CONTAINER_ID} .subloom-brand {
                 font-weight: 500;
                 letter-spacing: 0.02em;
-                color: rgba(255, 255, 255, 0.92);
+                color: var(--jf-palette-text-primary, #fff);
             }
             #${CONTAINER_ID} .subloom-model {
-                color: rgba(255, 255, 255, 0.45);
+                color: var(--jf-palette-text-secondary, hsla(0, 0%, 100%, 0.7));
+                opacity: 0.68;
                 font-size: 0.9em;
             }
             #${CONTAINER_ID} .subloom-inline {
                 display: inline-flex;
                 flex-wrap: wrap;
                 align-items: center;
-                gap: 0.5em;
+                gap: 0.55em;
                 line-height: 1.4;
             }
             #${CONTAINER_ID} .subloom-status-text {
-                color: rgba(255, 255, 255, 0.72);
+                color: var(--jf-palette-text-secondary, hsla(0, 0%, 100%, 0.7));
             }
             #${CONTAINER_ID} .subloom-sep {
-                color: rgba(255, 255, 255, 0.25);
+                color: var(--jf-palette-divider, hsla(0, 0%, 100%, 0.2));
                 user-select: none;
             }
             #${CONTAINER_ID} .subloom-link {
@@ -143,7 +144,7 @@
                 padding: 0;
                 margin: 0;
                 font: inherit;
-                color: #00a4dc;
+                color: var(--jf-palette-primary-main, #00a4dc);
                 cursor: pointer;
                 text-decoration: none;
             }
@@ -151,14 +152,35 @@
                 text-decoration: underline;
             }
             #${CONTAINER_ID} .subloom-link.muted {
-                color: rgba(255, 255, 255, 0.78);
+                color: var(--jf-palette-text-primary, #fff);
+                opacity: 0.82;
             }
             #${CONTAINER_ID} .subloom-link.danger {
-                color: rgba(248, 113, 113, 0.88);
+                color: var(--jf-palette-error-light, #d15353);
             }
             #${CONTAINER_ID} .subloom-link:disabled {
                 opacity: 0.4;
                 cursor: default;
+            }
+            #${CONTAINER_ID} .subloom-progress-track {
+                position: absolute;
+                left: 0;
+                right: 0;
+                bottom: 0;
+                height: 2px;
+                background: var(--jf-palette-divider, hsla(0, 0%, 100%, 0.08));
+                overflow: hidden;
+                opacity: 0;
+                transition: opacity 0.2s ease;
+            }
+            #${CONTAINER_ID} .subloom-progress-track.visible {
+                opacity: 1;
+            }
+            #${CONTAINER_ID} .subloom-progress-fill {
+                height: 100%;
+                width: 0%;
+                background: var(--jf-palette-primary-main, #00a4dc);
+                transition: width 0.35s ease;
             }
         `;
         document.head.appendChild(style);
@@ -298,9 +320,9 @@
         return span;
     }
 
-    function renderActions(container, modelEl, itemId, itemType, status) {
+    function renderActions(ui, itemId, itemType, status) {
         const t = getStrings();
-        container.innerHTML = '';
+        ui.actionsHost.innerHTML = '';
 
         const isBatch = itemType === 'Season' || itemType === 'Series';
         const scopeLabel = itemType === 'Series'
@@ -310,16 +332,13 @@
                 : t.scopeItem;
 
         if (!status) {
-            if (modelEl) {
-                modelEl.textContent = '';
-            }
-            container.appendChild(makeStatusSpan(t.unavailable));
+            ui.statusEl.textContent = t.unavailable;
+            ui.modelEl.textContent = '';
+            ui.progressTrack.classList.remove('visible');
             return;
         }
 
-        if (modelEl) {
-            modelEl.textContent = status.ModelName ? status.ModelName : '';
-        }
+        ui.modelEl.textContent = status.ModelName ? status.ModelName : '';
 
         const total = status.TotalItems || 1;
         const completed = status.CompletedItems || 0;
@@ -327,14 +346,23 @@
         const busy = (status.ActiveItems || 0) > 0;
         const hasAny = completed > 0 || sidecars > 0;
         const allReady = completed >= total && sidecars >= total;
+        const pct = Math.max(0, Math.min(100, Math.round(status.Percentage || 0)));
+
+        if (busy || (isBatch && hasAny && !allReady)) {
+            ui.progressTrack.classList.add('visible');
+            ui.progressFill.style.width = `${pct}%`;
+        } else {
+            ui.progressTrack.classList.remove('visible');
+            ui.progressFill.style.width = '0%';
+        }
 
         const runGenerate = async function () {
-            renderTransient(container, t.starting);
+            renderTransient(ui, t.starting);
             try {
                 await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Generate`);
-                await pollStatus(itemId, itemType, container, modelEl, true);
+                await pollStatus(itemId, itemType, ui, true);
             } catch (err) {
-                renderTransient(container, t.startFailed);
+                renderTransient(ui, t.startFailed);
             }
         };
 
@@ -342,12 +370,12 @@
             if (!window.confirm(t.confirmRefresh(scopeLabel))) {
                 return;
             }
-            renderTransient(container, t.refreshing);
+            renderTransient(ui, t.refreshing);
             try {
                 await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Refresh`);
-                await pollStatus(itemId, itemType, container, modelEl, true);
+                await pollStatus(itemId, itemType, ui, true);
             } catch (err) {
-                renderTransient(container, t.refreshFailed);
+                renderTransient(ui, t.refreshFailed);
             }
         };
 
@@ -355,61 +383,57 @@
             if (!window.confirm(t.confirmDelete(scopeLabel))) {
                 return;
             }
-            renderTransient(container, t.deleting);
+            renderTransient(ui, t.deleting);
             try {
                 await apiRequest('DELETE', `SubLoom/Items/${encodeURIComponent(itemId)}`);
                 stopPolling();
-                await pollStatus(itemId, itemType, container, modelEl, false);
+                await pollStatus(itemId, itemType, ui, false);
                 if (!isBatch) {
                     await reloadSubtitleDropdown(itemId);
                 }
             } catch (err) {
-                renderTransient(container, t.deleteFailed);
+                renderTransient(ui, t.deleteFailed);
             }
         };
 
         if (busy) {
-            const pct = Math.round(status.Percentage || 0);
             const ratio = isBatch ? ` (${completed}/${total})` : '';
-            container.appendChild(makeStatusSpan(t.generating(pct, ratio)));
-            container.appendChild(makeSep());
-            container.appendChild(makeLink(t.cancel, 'danger', runDelete));
+            ui.statusEl.textContent = t.generating(pct, ratio);
+            ui.actionsHost.appendChild(makeLink(t.cancel, 'danger', runDelete));
             return;
         }
 
         if (allReady) {
-            container.appendChild(makeStatusSpan(isBatch ? t.readyBatch(completed, total) : t.readySingle));
-            container.appendChild(makeSep());
-            container.appendChild(makeLink(t.regenerate, 'muted', runRefresh));
-            container.appendChild(makeSep());
-            container.appendChild(makeLink(t.del, 'danger', runDelete));
+            ui.statusEl.textContent = isBatch ? t.readyBatch(completed, total) : t.readySingle;
+            ui.actionsHost.appendChild(makeLink(t.regenerate, 'muted', runRefresh));
+            ui.actionsHost.appendChild(makeSep());
+            ui.actionsHost.appendChild(makeLink(t.del, 'danger', runDelete));
             return;
         }
 
         if (hasAny) {
-            const label = isBatch ? t.partialBatch(completed, total) : t.cachedNotSaved;
-            container.appendChild(makeStatusSpan(label));
-            container.appendChild(makeSep());
-            container.appendChild(makeLink(isBatch ? t.continueBatch : t.generateWrite, '', runGenerate));
-            container.appendChild(makeSep());
-            container.appendChild(makeLink(t.regenerate, 'muted', runRefresh));
-            container.appendChild(makeSep());
-            container.appendChild(makeLink(t.del, 'danger', runDelete));
+            ui.statusEl.textContent = isBatch ? t.partialBatch(completed, total) : t.cachedNotSaved;
+            ui.actionsHost.appendChild(makeLink(isBatch ? t.continueBatch : t.generateWrite, '', runGenerate));
+            ui.actionsHost.appendChild(makeSep());
+            ui.actionsHost.appendChild(makeLink(t.regenerate, 'muted', runRefresh));
+            ui.actionsHost.appendChild(makeSep());
+            ui.actionsHost.appendChild(makeLink(t.del, 'danger', runDelete));
             return;
         }
 
-        container.appendChild(makeLink(isBatch ? t.generateBatch(scopeLabel, total) : t.generateSingle, '', runGenerate));
+        ui.statusEl.textContent = '';
+        ui.actionsHost.appendChild(makeLink(isBatch ? t.generateBatch(scopeLabel, total) : t.generateSingle, '', runGenerate));
     }
 
-    function renderTransient(container, text) {
-        container.innerHTML = '';
-        container.appendChild(makeStatusSpan(text));
+    function renderTransient(ui, text) {
+        ui.statusEl.textContent = text;
+        ui.actionsHost.innerHTML = '';
     }
 
-    async function pollStatus(itemId, itemType, container, modelEl, wasBusy) {
+    async function pollStatus(itemId, itemType, ui, wasBusy) {
         try {
             const status = await apiRequest('GET', `SubLoom/Items/${encodeURIComponent(itemId)}/Status`);
-            renderActions(container, modelEl, itemId, itemType, status);
+            renderActions(ui, itemId, itemType, status);
             const busy = !!(status && status.ActiveItems > 0);
 
             if (busy && pollTimer === null) {
@@ -418,7 +442,7 @@
                         stopPolling();
                         return;
                     }
-                    pollStatus(itemId, itemType, container, modelEl, true);
+                    pollStatus(itemId, itemType, ui, true);
                 }, 3000);
             } else if (!busy) {
                 stopPolling();
@@ -427,7 +451,7 @@
                 }
             }
         } catch (err) {
-            renderActions(container, modelEl, itemId, itemType, null);
+            renderActions(ui, itemId, itemType, null);
             stopPolling();
         }
     }
@@ -474,11 +498,11 @@
             }
 
             const activePage = getActivePageRoot();
-            const mountTarget = activePage.querySelector('.detailPageSecondaryContainer')
-                || activePage.querySelector('.detailPagePrimaryContent')
-                || activePage.querySelector('.detailSectionContent');
+            const anchor = activePage.querySelector('.itemDetailsGroup')
+                || activePage.querySelector('.detailSectionContent')
+                || activePage.querySelector('.detailPagePrimaryContent');
 
-            if (!mountTarget) {
+            if (!anchor) {
                 return;
             }
 
@@ -503,21 +527,37 @@
             brand.className = 'subloom-brand';
             brand.textContent = 'SubLoom';
 
+            const statusEl = document.createElement('span');
+            statusEl.className = 'subloom-status-text';
+            statusEl.textContent = t.checking;
+
             const modelEl = document.createElement('span');
             modelEl.className = 'subloom-model';
 
             left.appendChild(brand);
+            left.appendChild(statusEl);
             left.appendChild(modelEl);
 
             const actionsHost = document.createElement('div');
             actionsHost.className = 'subloom-inline';
-            renderTransient(actionsHost, t.checking);
+
+            const progressTrack = document.createElement('div');
+            progressTrack.className = 'subloom-progress-track';
+            const progressFill = document.createElement('div');
+            progressFill.className = 'subloom-progress-fill';
+            progressTrack.appendChild(progressFill);
 
             box.appendChild(left);
             box.appendChild(actionsHost);
-            mountTarget.appendChild(box);
+            box.appendChild(progressTrack);
+            if (anchor.classList.contains('detailPagePrimaryContent')) {
+                anchor.appendChild(box);
+            } else {
+                anchor.insertAdjacentElement('afterend', box);
+            }
 
-            await pollStatus(itemId, item.Type, actionsHost, modelEl, false);
+            const ui = { statusEl, modelEl, actionsHost, progressTrack, progressFill };
+            await pollStatus(itemId, item.Type, ui, false);
         } finally {
             mounting = false;
         }

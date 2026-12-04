@@ -1,7 +1,7 @@
 ---
 name: "SubLoom"
 guid: "c7a9d3b2-6e14-4f8a-9b52-1d8e3f4a6c90"
-version: "0.3.1.0"
+version: "0.3.2.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "On-demand bilingual SRT subtitle generation powered by OpenAI-compatible LLMs."
@@ -24,4 +24,4 @@ artifacts:
   - "System.Memory.Data.dll"
   - "System.Numerics.Tensors.dll"
 changelog: >
-  Move SubLoom detail-page controls to the bottom of Series, Season, Movie, and Episode pages inside a minimal rectangular bordered box.
+  Refine detail-page UI to a borderless theme-aware divider bar below item metadata with a 2px progress line and left/right status-action separation, and add 4 uniform README screenshots.
