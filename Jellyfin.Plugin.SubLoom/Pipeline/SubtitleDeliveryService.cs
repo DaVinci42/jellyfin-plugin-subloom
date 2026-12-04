@@ -1,4 +1,3 @@
-using System.Reactive.Linq;
 using System.Text;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.SubLoom.Configuration;
@@ -130,6 +129,7 @@ public sealed class SubtitleDeliveryService
             ItemId: root.Id,
             ItemKind: root switch
             {
+                Series => "Series",
                 Season => "Season",
                 Movie => "Movie",
                 Episode => "Episode",
@@ -167,17 +167,29 @@ public sealed class SubtitleDeliveryService
         var lang = ResolveTargetLanguage(targetLanguage, config);
         var model = config.MainModel.Trim();
 
-        // Process episodes sequentially per season so episode 1 locks the series glossary
-        // before episode 2 starts incremental extraction.
-        _ = targets
-            .ToObservable()
-            .Select(video => Observable.FromAsync(ct => GenerateAndSaveSingleAsync(video, lang, model, forceRestart, config, ct)))
-            .Concat()
-            .Subscribe(
-                _ => { },
-                ex => _logger.LogError(ex, "SubLoom background generation failed for item {ItemId}", itemId));
+        var requests = targets
+            .Where(static video => !string.IsNullOrWhiteSpace(video.Path))
+            .Select(video =>
+            {
+                if (forceRestart)
+                {
+                    _jobCoordinator.CancelMatching(video.Id, lang, model);
+                }
 
-        return targets.Count;
+                return new TranslationRequest(
+                    MediaContext: _metadataCollector.Collect(video),
+                    MediaPath: video.Path!,
+                    TargetLanguage: lang,
+                    ModelOverride: model,
+                    ForceRestart: forceRestart,
+                    OnDeliverAsync: (cues, ct) => SaveSidecarAndRefreshAsync(video, cues, lang, config.BilingualOrder, ct));
+            })
+            .ToArray();
+
+        return _jobCoordinator.EnqueueSequentialBatch(
+            requests,
+            config,
+            ex => _logger.LogError(ex, "SubLoom batch generation failed for item {ItemId}", itemId));
     }
 
     public async Task<ItemDeleteResult?> DeleteAsync(
@@ -215,7 +227,7 @@ public sealed class SubtitleDeliveryService
             var removedForVideo = DeleteSubLoomSidecars(video.Path, normalizedLang);
             deletedFiles += removedForVideo;
 
-            if (removedForVideo > 0)
+            if (removedForVideo > 0 || deletedJobs > 0)
             {
                 await RefreshItemAsync(video, cancellationToken).ConfigureAwait(false);
             }
@@ -241,43 +253,20 @@ public sealed class SubtitleDeliveryService
         return Path.Combine(dir, $"{stem}.{canonicalLang.ToLowerInvariant()}.{SidecarTag}.srt");
     }
 
-    private async Task GenerateAndSaveSingleAsync(
+    private async Task SaveSidecarAndRefreshAsync(
         BaseItem video,
+        IReadOnlyList<BilingualCue> cues,
         string canonicalLang,
-        string modelName,
-        bool forceRestart,
-        PluginConfiguration config,
+        BilingualOrder order,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(video.Path))
-        {
-            return;
-        }
-
-        if (forceRestart)
-        {
-            _jobCoordinator.CancelMatching(video.Id, canonicalLang, modelName);
-            await _store.DeleteJobsAsync(video.Id, canonicalLang, modelName, cancellationToken).ConfigureAwait(false);
-        }
-
-        var mediaContext = _metadataCollector.Collect(video);
-        var request = new TranslationRequest(
-            mediaContext,
-            video.Path,
-            canonicalLang,
-            ModelOverride: modelName,
-            ForceRestart: forceRestart);
-
-        var cues = await _jobCoordinator.RunAndWaitForCuesAsync(request, config, cancellationToken)
-            .ConfigureAwait(false);
-
-        var srtContent = SrtRenderer.RenderBilingual(cues, config.BilingualOrder);
         var targetPath = BuildSidecarPath(video.Path, canonicalLang);
         if (string.IsNullOrWhiteSpace(targetPath))
         {
             return;
         }
 
+        var srtContent = SrtRenderer.RenderBilingual(cues, order);
         await File.WriteAllTextAsync(targetPath, srtContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken)
             .ConfigureAwait(false);
 
@@ -291,8 +280,11 @@ public sealed class SubtitleDeliveryService
         {
             var options = new MetadataRefreshOptions(new DirectoryService(_fileSystem))
             {
-                MetadataRefreshMode = MetadataRefreshMode.Default,
-                ReplaceAllMetadata = false
+                MetadataRefreshMode = MetadataRefreshMode.FullRefresh,
+                ImageRefreshMode = MetadataRefreshMode.None,
+                ReplaceAllMetadata = false,
+                ReplaceAllImages = false,
+                ForceSave = true
             };
             await _providerManager.RefreshSingleItem(item, options, cancellationToken).ConfigureAwait(false);
         }
@@ -344,18 +336,19 @@ public sealed class SubtitleDeliveryService
             return [root];
         }
 
-        if (root is Season season)
+        if (root is Series or Season)
         {
             var episodes = _libraryManager.GetItemList(new InternalItemsQuery
             {
-                ParentId = season.Id,
+                AncestorIds = [root.Id],
                 IncludeItemTypes = [BaseItemKind.Episode],
                 Recursive = true
             });
 
             return episodes
                 .OfType<Episode>()
-                .OrderBy(static ep => ep.IndexNumber ?? int.MaxValue)
+                .OrderBy(static ep => ep.ParentIndexNumber ?? int.MaxValue)
+                .ThenBy(static ep => ep.IndexNumber ?? int.MaxValue)
                 .ThenBy(static ep => ep.Name, StringComparer.OrdinalIgnoreCase)
                 .Cast<BaseItem>()
                 .ToArray();

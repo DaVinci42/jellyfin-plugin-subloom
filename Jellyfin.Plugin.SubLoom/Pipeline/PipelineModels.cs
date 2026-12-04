@@ -10,9 +10,10 @@ public enum JobStage
     BuildingGlossary = 2,
     Translating = 3,
     Refining = 4,
-    Completed = 5,
-    Failed = 6,
-    Cancelled = 7
+    Saving = 5,
+    Completed = 6,
+    Failed = 7,
+    Cancelled = 8
 }
 
 public sealed record JobProgress(
@@ -33,7 +34,8 @@ public sealed record TranslationRequest(
     string TargetLanguage,
     string? PreferredSourceLanguage = null,
     string? ModelOverride = null,
-    bool ForceRestart = false);
+    bool ForceRestart = false,
+    Func<IReadOnlyList<BilingualCue>, CancellationToken, Task>? OnDeliverAsync = null);
 
 public sealed record SubtitleChunk(
     int ChunkIndex,

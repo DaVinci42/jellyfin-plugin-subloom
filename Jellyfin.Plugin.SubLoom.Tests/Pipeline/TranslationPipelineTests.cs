@@ -166,6 +166,53 @@ public sealed class TranslationPipelineTests : IDisposable
         Assert.Equal(2, results[1].Count);
     }
 
+    [Fact]
+    public async Task Pipeline_ExecutesSavingStageInsideReactiveStream()
+    {
+        var cues = new[]
+        {
+            new SubtitleCue(1, TimeSpan.Zero, TimeSpan.FromSeconds(2), "Hello world")
+        };
+
+        var sourceExtractor = new StubSourceExtractor(new ExtractedSourceSubtitle("en", cues, "hash-save", "sidecar:test.srt"));
+        var factory = new StubChatClientFactory(_ => new StubChatClient((messages, _) =>
+        {
+            var userText = messages.Last().Text ?? string.Empty;
+            return userText.Contains("# SUBTITLE EXCERPTS", StringComparison.Ordinal)
+                ? new ChatResponse(new ChatMessage(ChatRole.Assistant, """{"terms":[]}"""))
+                : new ChatResponse(new ChatMessage(ChatRole.Assistant, """{"1":"你好世界"}"""));
+        }));
+
+        var stages = new List<JobStage>();
+        var deliveredCount = 0;
+
+        var pipeline = new TranslationPipeline(sourceExtractor, _store, factory, new GlossaryExtractor());
+        using var coordinator = new JobCoordinator(pipeline, _store);
+
+        var request = new TranslationRequest(
+            new MediaContext(Guid.NewGuid(), Guid.NewGuid(), "Movie"),
+            "movie.mkv",
+            "zh-Hans",
+            OnDeliverAsync: (deliveredCues, _) =>
+            {
+                deliveredCount = deliveredCues.Count;
+                return Task.CompletedTask;
+            });
+
+        var done = new ManualResetEventSlim(false);
+        using var sub = pipeline.Run(request, new PluginConfiguration()).Subscribe(
+            p => stages.Add(p.Stage),
+            _ => done.Set(),
+            () => done.Set());
+
+        Assert.True(done.Wait(TimeSpan.FromSeconds(10)));
+        Assert.Equal(1, deliveredCount);
+        Assert.Contains(JobStage.ExtractingSource, stages);
+        Assert.Contains(JobStage.Translating, stages);
+        Assert.Contains(JobStage.Saving, stages);
+        Assert.Equal(JobStage.Completed, stages[^1]);
+    }
+
     private sealed class StubSourceExtractor(ExtractedSourceSubtitle subtitle) : ISourceExtractor
     {
         public Task<bool> HasAvailableSourceAsync(string mediaPath, string targetLanguage, string? preferredSourceLanguage = null, CancellationToken cancellationToken = default)

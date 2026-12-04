@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
+using System.Reactive.Threading.Tasks;
 using Jellyfin.Plugin.SubLoom.Configuration;
 using Jellyfin.Plugin.SubLoom.Storage;
 using Jellyfin.Plugin.SubLoom.Subtitles;
@@ -23,12 +24,45 @@ public sealed class JobCoordinator : IDisposable
         TranslationRequest request,
         PluginConfiguration configuration)
     {
-        var targetCode = LanguageNormalizer.Normalize(request.TargetLanguage).CanonicalCode;
-        var modelName = ResolveModelName(request, configuration);
-        var key = new JobKey(request.MediaContext.ItemId, targetCode, modelName);
-
-        var active = _activeJobs.GetOrAdd(key, _ => LaunchJob(key, request, configuration));
+        var key = BuildKey(request, configuration);
+        var active = _activeJobs.GetOrAdd(key, _ => CreateAndStartJob(key, request, configuration));
         return active.Subject.AsObservable();
+    }
+
+    public int EnqueueSequentialBatch(
+        IReadOnlyList<TranslationRequest> requests,
+        PluginConfiguration configuration,
+        Action<Exception>? onError = null)
+    {
+        if (requests.Count == 0)
+        {
+            return 0;
+        }
+
+        var queued = new List<(JobKey Key, TranslationRequest Request, ActiveJob Job, bool Owned)>(requests.Count);
+        foreach (var request in requests)
+        {
+            var key = BuildKey(request, configuration);
+            var owned = false;
+            var active = _activeJobs.GetOrAdd(key, _ =>
+            {
+                owned = true;
+                return CreateDeferredJob(key);
+            });
+            queued.Add((key, request, active, owned));
+        }
+
+        queued
+            .ToObservable()
+            .Select(item => item.Owned
+                ? RunDeferredJob(item.Key, item.Request, configuration, item.Job)
+                : item.Job.Subject.AsObservable().IgnoreElements())
+            .Concat()
+            .Subscribe(
+                _ => { },
+                ex => onError?.Invoke(ex));
+
+        return requests.Count;
     }
 
     public async Task<IReadOnlyList<BilingualCue>> RunAndWaitForCuesAsync(
@@ -36,20 +70,12 @@ public sealed class JobCoordinator : IDisposable
         PluginConfiguration configuration,
         CancellationToken callerToken = default)
     {
-        var targetCode = LanguageNormalizer.Normalize(request.TargetLanguage).CanonicalCode;
-        var modelName = ResolveModelName(request, configuration);
+        var key = BuildKey(request, configuration);
         var stream = StartOrAttach(request, configuration);
 
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var sub = stream.Subscribe(
-            _ => { },
-            ex => completion.TrySetException(ex),
-            () => completion.TrySetResult());
+        await stream.LastOrDefaultAsync().ToTask(callerToken).ConfigureAwait(false);
 
-        using var reg = callerToken.Register(() => completion.TrySetCanceled(callerToken));
-        await completion.Task.ConfigureAwait(false);
-
-        var job = await _store.GetJobAsync(request.MediaContext.ItemId, targetCode, modelName, callerToken).ConfigureAwait(false)
+        var job = await _store.GetJobAsync(key.ItemId, key.TargetLanguage, key.ModelName, callerToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Translation completed but job record was not found.");
 
         if (job.Status != TranslationJobStatus.Completed)
@@ -99,6 +125,7 @@ public sealed class JobCoordinator : IDisposable
             }
 
             job.Cancellation.Cancel();
+            _activeJobs.TryRemove(key, out _);
             cancelled++;
         }
 
@@ -115,45 +142,79 @@ public sealed class JobCoordinator : IDisposable
         _activeJobs.Clear();
     }
 
-    private static string ResolveModelName(TranslationRequest request, PluginConfiguration configuration) =>
-        string.IsNullOrWhiteSpace(request.ModelOverride)
+    private static JobKey BuildKey(TranslationRequest request, PluginConfiguration configuration)
+    {
+        var targetCode = LanguageNormalizer.Normalize(request.TargetLanguage).CanonicalCode;
+        var modelName = string.IsNullOrWhiteSpace(request.ModelOverride)
             ? configuration.MainModel.Trim()
             : request.ModelOverride.Trim();
+        return new JobKey(request.MediaContext.ItemId, targetCode, modelName);
+    }
 
-    private ActiveJob LaunchJob(
-        JobKey key,
-        TranslationRequest request,
-        PluginConfiguration configuration)
+    private static ActiveJob CreateDeferredJob(JobKey key)
     {
         var initial = new JobProgress(key.ItemId, key.TargetLanguage, key.ModelName, JobStage.Queued, 0, 0, "Queued");
         var subject = new ReplaySubject<JobProgress>(bufferSize: 1);
         subject.OnNext(initial);
+        return new ActiveJob(subject, new CancellationTokenSource(), initial);
+    }
 
-        var cts = new CancellationTokenSource();
-        var active = new ActiveJob(subject, cts, initial);
+    private ActiveJob CreateAndStartJob(
+        JobKey key,
+        TranslationRequest request,
+        PluginConfiguration configuration)
+    {
+        var active = CreateDeferredJob(key);
+        AttachPipeline(key, request, configuration, active);
+        return active;
+    }
 
+    private IObservable<JobProgress> RunDeferredJob(
+        JobKey key,
+        TranslationRequest request,
+        PluginConfiguration configuration,
+        ActiveJob active)
+    {
+        return Observable.Defer(() =>
+        {
+            if (active.Cancellation.IsCancellationRequested)
+            {
+                _activeJobs.TryRemove(key, out _);
+                active.Subject.OnCompleted();
+                return Observable.Empty<JobProgress>();
+            }
+
+            AttachPipeline(key, request, configuration, active);
+            return active.Subject.AsObservable();
+        });
+    }
+
+    private void AttachPipeline(
+        JobKey key,
+        TranslationRequest request,
+        PluginConfiguration configuration,
+        ActiveJob active)
+    {
         _pipeline
             .Run(request, configuration)
             .Subscribe(
                 progress =>
                 {
                     active.LatestProgress = progress;
-                    subject.OnNext(progress);
+                    active.Subject.OnNext(progress);
                 },
                 ex =>
                 {
                     active.LatestProgress = new JobProgress(key.ItemId, key.TargetLanguage, key.ModelName, JobStage.Failed, 0, 0, ex.Message);
-                    subject.OnError(ex);
+                    active.Subject.OnError(ex);
                     _activeJobs.TryRemove(key, out _);
                 },
                 () =>
                 {
-                    subject.OnCompleted();
+                    active.Subject.OnCompleted();
                     _activeJobs.TryRemove(key, out _);
                 },
-                cts.Token);
-
-        return active;
+                active.Cancellation.Token);
     }
 
     private sealed class ActiveJob : IDisposable
