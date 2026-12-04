@@ -1,0 +1,168 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Jellyfin.Plugin.SubLoom.Llm;
+using Jellyfin.Plugin.SubLoom.Subtitles;
+using Microsoft.Extensions.AI;
+
+namespace Jellyfin.Plugin.SubLoom.Context;
+
+public sealed class TermFixer
+{
+    public async Task<(IReadOnlyList<BilingualCue> UpdatedCues, TermFixResult Report)> ApplyAsync(
+        IReadOnlyList<BilingualCue> cues,
+        IReadOnlyList<TermFixRule> rules,
+        TermFixMode mode,
+        NormalizedLanguage targetLanguage,
+        IChatClient? chatClient = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (cues.Count == 0 || rules.Count == 0)
+        {
+            return (cues, new TermFixResult(0, 0, 0, Array.Empty<TermFixEntryReport>()));
+        }
+
+        var orderedForms = rules
+            .SelectMany(static rule => rule.WrongForms
+                .Where(static f => !string.IsNullOrWhiteSpace(f))
+                .Select(f => (WrongForm: f.Trim(), rule.CorrectTerm)))
+            .OrderByDescending(static pair => pair.WrongForm.Length)
+            .ToArray();
+
+        var updated = cues.ToArray();
+        var matchedIndices = new List<int>();
+
+        for (var i = 0; i < updated.Length; i++)
+        {
+            if (orderedForms.Any(pair => ContainsForm(updated[i].TranslatedText, pair.WrongForm)))
+            {
+                matchedIndices.Add(i);
+            }
+        }
+
+        if (matchedIndices.Count == 0)
+        {
+            return (updated, new TermFixResult(0, 0, 0, Array.Empty<TermFixEntryReport>()));
+        }
+
+        var reports = new List<TermFixEntryReport>(matchedIndices.Count);
+        var fixedCount = 0;
+        var needsReviewCount = 0;
+
+        if (mode == TermFixMode.Literal || chatClient is null)
+        {
+            foreach (var idx in matchedIndices)
+            {
+                var before = updated[idx].TranslatedText;
+                var after = ApplyLiteralReplacements(before, orderedForms);
+                updated[idx] = updated[idx] with { TranslatedText = after };
+                fixedCount++;
+                reports.Add(new TermFixEntryReport(updated[idx].Index, before, after, "literal"));
+            }
+
+            return (updated, new TermFixResult(matchedIndices.Count, fixedCount, needsReviewCount, reports));
+        }
+
+        const int batchSize = 12;
+        for (var offset = 0; offset < matchedIndices.Count; offset += batchSize)
+        {
+            var batchPositions = matchedIndices.Skip(offset).Take(batchSize).ToArray();
+            var payload = batchPositions.ToDictionary(
+                pos => updated[pos].Index.ToString(),
+                pos => updated[pos].TranslatedText);
+
+            var rulesDescription = string.Join(
+                "\n",
+                rules.Select(static r => $"- Replace [{string.Join(" | ", r.WrongForms)}] with \"{r.CorrectTerm}\""));
+
+            var systemPrompt = $"""
+                You are performing targeted terminology correction on already-translated {targetLanguage.DisplayName} subtitles.
+                Apply ONLY the requested term replacements and adjust adjacent grammar/particles if needed so the line reads naturally.
+                Do NOT rewrite unrelated parts of the sentence.
+                Return ONLY a JSON object mapping each input cue id string to its corrected text.
+                """;
+
+            var userPrompt = $"# RULES\n{rulesDescription}\n\n# LINES\n{JsonSerializer.Serialize(payload)}";
+
+            var response = await chatClient.GetResponseAsync(
+                [
+                    new ChatMessage(ChatRole.System, systemPrompt),
+                    new ChatMessage(ChatRole.User, userPrompt)
+                ],
+                new ChatOptions
+                {
+                    Temperature = 0.1f,
+                    ResponseFormat = ChatResponseFormat.Json
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            var extracted = LlmJsonParser.ExtractJsonPayload(response.Text ?? string.Empty);
+            Dictionary<string, string>? parsed = null;
+            if (!string.IsNullOrWhiteSpace(extracted))
+            {
+                try
+                {
+                    parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(extracted);
+                }
+                catch (JsonException)
+                {
+                    parsed = null;
+                }
+            }
+
+            foreach (var pos in batchPositions)
+            {
+                var cue = updated[pos];
+                var key = cue.Index.ToString();
+                if (parsed is not null &&
+                    parsed.TryGetValue(key, out var candidate) &&
+                    !string.IsNullOrWhiteSpace(candidate) &&
+                    !orderedForms.Any(pair => ContainsForm(candidate, pair.WrongForm)))
+                {
+                    var cleaned = SubtitlePostProcessor.CleanTranslatedText(candidate, targetLanguage);
+                    updated[pos] = cue with { TranslatedText = cleaned };
+                    fixedCount++;
+                    reports.Add(new TermFixEntryReport(cue.Index, cue.TranslatedText, cleaned, "fixed"));
+                }
+                else
+                {
+                    needsReviewCount++;
+                    reports.Add(new TermFixEntryReport(cue.Index, cue.TranslatedText, cue.TranslatedText, "needs_review"));
+                }
+            }
+        }
+
+        return (updated, new TermFixResult(matchedIndices.Count, fixedCount, needsReviewCount, reports));
+    }
+
+    private static bool ContainsForm(string text, string form)
+    {
+        if (GlossaryFilter.ContainsCjk(form))
+        {
+            return text.Contains(form, StringComparison.Ordinal);
+        }
+
+        var pattern = $@"(?<![\p{{L}}\p{{N}}_]){Regex.Escape(form)}(?![\p{{L}}\p{{N}}_])";
+        return Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    private static string ApplyLiteralReplacements(
+        string text,
+        IReadOnlyList<(string WrongForm, string CorrectTerm)> orderedForms)
+    {
+        var current = text;
+        foreach (var (wrongForm, correctTerm) in orderedForms)
+        {
+            if (GlossaryFilter.ContainsCjk(wrongForm))
+            {
+                current = current.Replace(wrongForm, correctTerm, StringComparison.Ordinal);
+            }
+            else
+            {
+                var pattern = $@"(?<![\p{{L}}\p{{N}}_]){Regex.Escape(wrongForm)}(?![\p{{L}}\p{{N}}_])";
+                current = Regex.Replace(current, pattern, correctTerm, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            }
+        }
+
+        return current;
+    }
+}
