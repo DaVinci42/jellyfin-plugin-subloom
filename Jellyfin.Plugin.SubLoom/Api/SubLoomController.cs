@@ -53,6 +53,25 @@ public sealed class SubLoomController : ControllerBase
         _libraryManager = libraryManager;
     }
 
+    [HttpGet("client.js")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult GetClientScript()
+    {
+        var assembly = typeof(Plugin).Assembly;
+        const string resourceName = "Jellyfin.Plugin.SubLoom.Web.client.js";
+        using var stream = assembly.GetManifestResourceStream(resourceName);
+        if (stream is null)
+        {
+            return NotFound();
+        }
+
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var script = reader.ReadToEnd();
+        Response.Headers.CacheControl = "no-cache";
+        return Content(script, "application/javascript; charset=utf-8");
+    }
+
     [HttpGet("Items/{itemId:guid}/Status")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

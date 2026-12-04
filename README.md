@@ -1,21 +1,20 @@
 # SubLoom (`jellyfin-plugin-subloom`)
 
-On-demand bilingual subtitle generation plugin for **Jellyfin 12.4 (.NET 10)** powered by user-supplied OpenAI-compatible LLMs.
+On-demand bilingual SRT subtitle generation plugin for **Jellyfin 12.4 (.NET 10)** powered by user-supplied OpenAI-compatible LLMs.
 
 ## Features
 
-- **Manual on-demand trigger**: Integrates via Jellyfin's native `ISubtitleProvider` (*Edit Subtitles → Search*). No automatic background spam.
+- **Detail-page controls (Admin Web UI)**: Injects a lightweight **SubLoom** bar onto **Movie, Season, and Episode** detail pages with one-click **Generate**, **Refresh**, and **Delete** actions plus live progress polling (toggleable in settings).
+- **Native `ISubtitleProvider` fallback**: Also integrates into *Edit Subtitles → Search* for non-Web clients.
+- **Clean bilingual SRT only**: Outputs pure two-line bilingual `.srt` (`Target\nSource`, zero HTML tags) so every Jellyfin client's native subtitle styling stays consistent. Generated sidecars use `*.<lang>.subloom.srt` so deletion never touches unrelated subtitles.
 - **No ASR required**: Extracts existing sidecar subtitles first, falling back to embedded soft text subtitles via `ffmpeg` (deprioritizing forced tracks and preferring original audio tracks).
-- **Dual-format output from a shared cache**:
-  - **SRT**: Clean two-line bilingual output (target on top, source below) with zero HTML tags so every client's native subtitle style applies cleanly.
-  - **ASS**: 1080p baseline dual-style layout (larger white primary line + smaller light-gray secondary line) using Jellyfin's fallback sans-serif font.
 - **Context & terminology consistency** (inspired by `TranslateBooksWithLLMs`):
   - Pulls Jellyfin `Series` / `Season` / `Episode` metadata, synopses, genres, and cast roles.
-  - Persists series-scoped glossaries in SQLite (WAL mode) keyed by `(series_id, source_lang, target_lang)` with target-locking incremental NER extraction.
+  - Persists series-scoped glossaries in SQLite (WAL mode) keyed by `(series_id, source_lang, target_lang)` with target-locking incremental NER extraction (season generation runs episodes sequentially so episode 1 locks the series glossary).
   - Injects per-chunk filtered glossary entries alongside a prompt-cache-friendly fixed cast gender block.
   - Supports JSON/CSV glossary import/export and post-translation **Term-Fix** (literal or smart).
 - **Reactive Rx.NET pipeline**: Silence-gap scene chunking with sliding windows, `Merge(maxConcurrent)` concurrency control, recursive batch halving on malformed/moderated responses, per-batch checkpoint resume, and `ReplaySubject` request deduplication.
-- **Model-scoped cache & automatic cleanup**: Caches are keyed by `(item_id, target_lang, model_name)` so switching models generates fresh translations without losing earlier versions. Deleted items are cleaned up via `ILibraryManager.ItemRemoved` and a weekly orphan-sweep scheduled task.
+- **Model-scoped cache & automatic cleanup**: Caches are keyed by `(item_id, target_lang, model_name)` so switching models generates fresh translations without overwriting earlier versions. Deleted items are cleaned up via `ILibraryManager.ItemRemoved` and a weekly orphan-sweep scheduled task.
 
 ## Installation
 
@@ -28,17 +27,24 @@ On-demand bilingual subtitle generation plugin for **Jellyfin 12.4 (.NET 10)** p
    - **LLM Base URL** (e.g. `https://api.openai.com/v1` or local OpenAI-compatible gateway)
    - **API Keys** (comma-separated for automatic 429/5xx rotation)
    - **Main Model** and optional **Fast Model** (used for glossary extraction and smart term-fix)
+   - **Default Target Language** (used by detail-page buttons, default `zh-Hans`)
 
 ## Usage
 
-Open any Movie or Episode → **⋮ → Edit Subtitles** → select target language → **Search** → download either the **SRT** or **ASS** bilingual entry.
+- **Web UI (Recommended)**: Open any **Movie**, **Season**, or **Episode** detail page as an admin and click **Generate**, **Refresh**, or **Delete** in the SubLoom control bar.
+- **Subtitle Search**: Open any Movie or Episode → **⋮ → Edit Subtitles** → pick language → **Search** → download the SubLoom bilingual SRT entry.
 
 ## Admin REST API
 
-All endpoints require Jellyfin admin elevation (`Authorization` token):
+All endpoints except `/SubLoom/client.js` require Jellyfin admin elevation (`Authorization` token):
 
 | Method | Path | Description |
 | :--- | :--- | :--- |
+| `GET` | `/SubLoom/client.js` | Embedded Web UI detail-page script (anonymous) |
+| `GET` | `/SubLoom/Items/{itemId}/Status?lang=` | Status & progress for a Movie, Season, or Episode |
+| `POST` | `/SubLoom/Items/{itemId}/Generate?lang=` | Queue background bilingual SRT generation & sidecar save |
+| `POST` | `/SubLoom/Items/{itemId}/Refresh?lang=` | Force re-translation with current model & overwrite sidecar |
+| `DELETE` | `/SubLoom/Items/{itemId}?lang=&model=` | Cancel jobs, delete SQLite cache and `*.subloom.srt` files |
 | `GET` | `/SubLoom/Tasks` | List active progress and stored jobs |
 | `POST` | `/SubLoom/Tasks/{itemId}/Cancel?lang=&model=` | Cancel matching active job(s) |
 | `DELETE` | `/SubLoom/Tasks/{itemId}?lang=&model=` | Cancel and delete cached job(s) |

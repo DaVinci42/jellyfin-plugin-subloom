@@ -6,7 +6,7 @@
 
 **SubLoom** is a native Jellyfin plugin (`net10.0`) that generates bilingual subtitles on demand using user-supplied OpenAI-compatible LLM providers.
 
-- **Trigger model**: Manual, on-demand via Jellyfin's native `ISubtitleProvider` ("Edit Subtitles -> Search").
+- **Trigger model**: Primary admin Web UI controls (**Generate / Refresh / Delete**) injected onto **Movie, Season, and Episode** detail pages via `WebUiInjectionMiddleware` + `/SubLoom/client.js` (toggleable via `EnableWebUiIntegration`), plus native `ISubtitleProvider` ("Edit Subtitles -> Search") fallback.
 - **Source subtitles**: Existing sidecar subtitles first, falling back to embedded soft subtitles extracted via `ffmpeg`. **No ASR / speech-to-text.**
 - **Languages**: Language-agnostic pipeline with sensible defaults for Chinese (target language on top, source language below). Language pair is derived from Jellyfin's search request and video audio/subtitle tracks.
 
@@ -32,10 +32,9 @@
 - Uses `DelegatingChatClient` middleware for comma-separated **multi-API-key rotation** and 429/5xx failover.
 - Two model slots: `MainModel` (translation & optional refine pass) and `FastModel` (glossary NER pre-pass & term-fix; defaults to `MainModel`).
 
-### 3. Dual-Format Output (Shared Cache)
-Both entries appear in Jellyfin's subtitle search and render from the same cached bilingual cues (zero extra LLM calls when switching formats):
-- **`SubLoom Bilingual (SRT)`**: Clean two-line output (`Target\nSource`) with **no HTML tags**, respecting every client's native subtitle styling.
-- **`SubLoom Bilingual (ASS)`**: 1080p baseline (`PlayResX: 1920, PlayResY: 1080`) with two distinct styles (Primary: larger white sans-serif; Secondary: smaller light-gray/slightly transparent below), relying on Jellyfin's configured Fallback Font for cross-client consistency.
+### 3. Clean Bilingual SRT Output (Unified Format)
+- **`SubLoom Bilingual (SRT)`**: Clean two-line output (`Target\nSource`) with **no HTML tags**, respecting every client's native subtitle styling globally (ASS output intentionally removed for cross-client style consistency).
+- Detail-page generation writes sidecars named `{videoStem}.{lang}.subloom.srt` and refreshes item metadata, ensuring `Delete` removes only SubLoom-generated files.
 
 ### 4. Context & Glossary Pipeline (Inspired by `TranslateBooksWithLLMs`)
 1. **Jellyfin Metadata**: Pull `Series` / `Season` / `Episode` title, `OriginalTitle`, `Overview`, `Genres`, and `People` (`Role`) directly via `ILibraryManager`.
@@ -67,12 +66,13 @@ jellyfin-plugin-subloom/
 │   ├── Plugin.cs
 │   ├── PluginServiceRegistrator.cs
 │   ├── Configuration/                 # PluginConfiguration + configPage.html
+│   ├── Web/                           # WebUiInjectionMiddleware + embedded client.js
 │   ├── Providers/                     # SubLoomSubtitleProvider (ISubtitleProvider)
-│   ├── Api/                           # Tasks, Glossary CRUD/Import/Export, Term-Fix
-│   ├── Pipeline/                      # Rx.NET JobCoordinator, TranslationPipeline, SceneChunker
+│   ├── Api/                           # Item Generate/Refresh/Delete, Tasks, Glossary, Term-Fix
+│   ├── Pipeline/                      # Rx.NET JobCoordinator, TranslationPipeline, SubtitleDeliveryService, SceneChunker
 │   ├── Context/                       # MetadataCollector, GlossaryExtractor/Filter, TermFixer
 │   ├── Storage/                       # SQLite store, migrations, orphan cleanup
-│   ├── Subtitles/                     # SourceExtractor, SRT/ASS parser & renderers, PostProcessor
+│   ├── Subtitles/                     # SourceExtractor, SRT parser & renderer, PostProcessor
 │   └── Llm/                           # IChatClient factory, key-rotation middleware
 └── Jellyfin.Plugin.SubLoom.Tests/     # xUnit tests (pure unit, FakeChatClient Rx, ffmpeg fixture)
 ```

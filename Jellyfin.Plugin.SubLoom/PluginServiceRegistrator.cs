@@ -4,11 +4,13 @@ using Jellyfin.Plugin.SubLoom.Pipeline;
 using Jellyfin.Plugin.SubLoom.Providers;
 using Jellyfin.Plugin.SubLoom.Storage;
 using Jellyfin.Plugin.SubLoom.Subtitles;
+using Jellyfin.Plugin.SubLoom.Web;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Controller.Subtitles;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.SubLoom;
@@ -40,6 +42,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<JobCoordinator>();
         serviceCollection.AddSingleton<SubtitleDeliveryService>();
         serviceCollection.AddSingleton<ISubtitleProvider, SubLoomSubtitleProvider>();
+        serviceCollection.AddSingleton<IStartupFilter, SubLoomWebUiStartupFilter>();
         serviceCollection.AddHostedService<MediaLifecycleCleanupService>();
     }
 }
