@@ -38,6 +38,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<MetadataCollector>();
         serviceCollection.AddSingleton<TranslationPipeline>();
         serviceCollection.AddSingleton<JobCoordinator>();
+        serviceCollection.AddSingleton<SubtitleDeliveryService>();
         serviceCollection.AddSingleton<ISubtitleProvider, SubLoomSubtitleProvider>();
         serviceCollection.AddHostedService<MediaLifecycleCleanupService>();
     }

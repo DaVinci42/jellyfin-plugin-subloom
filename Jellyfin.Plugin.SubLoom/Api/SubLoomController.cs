@@ -32,6 +32,7 @@ public sealed class SubLoomController : ControllerBase
 {
     private readonly ISubLoomStore _store;
     private readonly JobCoordinator _jobCoordinator;
+    private readonly SubtitleDeliveryService _deliveryService;
     private readonly ISubLoomChatClientFactory _chatClientFactory;
     private readonly TermFixer _termFixer;
     private readonly ILibraryManager _libraryManager;
@@ -39,15 +40,64 @@ public sealed class SubLoomController : ControllerBase
     public SubLoomController(
         ISubLoomStore store,
         JobCoordinator jobCoordinator,
+        SubtitleDeliveryService deliveryService,
         ISubLoomChatClientFactory chatClientFactory,
         TermFixer termFixer,
         ILibraryManager libraryManager)
     {
         _store = store;
         _jobCoordinator = jobCoordinator;
+        _deliveryService = deliveryService;
         _chatClientFactory = chatClientFactory;
         _termFixer = termFixer;
         _libraryManager = libraryManager;
+    }
+
+    [HttpGet("Items/{itemId:guid}/Status")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ItemActionStatus>> GetItemStatus(
+        [FromRoute] Guid itemId,
+        [FromQuery] string? lang = null,
+        CancellationToken cancellationToken = default)
+    {
+        var status = await _deliveryService.GetStatusAsync(itemId, lang, cancellationToken).ConfigureAwait(false);
+        return status is null ? NotFound() : Ok(status);
+    }
+
+    [HttpPost("Items/{itemId:guid}/Generate")]
+    [ProducesResponseType(StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult GenerateForItem(
+        [FromRoute] Guid itemId,
+        [FromQuery] string? lang = null)
+    {
+        var queued = _deliveryService.TriggerBackgroundGeneration(itemId, lang, forceRestart: false);
+        return queued == 0 ? NotFound() : Accepted(new { queued, mode = "generate" });
+    }
+
+    [HttpPost("Items/{itemId:guid}/Refresh")]
+    [ProducesResponseType(StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult RefreshForItem(
+        [FromRoute] Guid itemId,
+        [FromQuery] string? lang = null)
+    {
+        var queued = _deliveryService.TriggerBackgroundGeneration(itemId, lang, forceRestart: true);
+        return queued == 0 ? NotFound() : Accepted(new { queued, mode = "refresh" });
+    }
+
+    [HttpDelete("Items/{itemId:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ItemDeleteResult>> DeleteForItem(
+        [FromRoute] Guid itemId,
+        [FromQuery] string? lang = null,
+        [FromQuery] string? model = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _deliveryService.DeleteAsync(itemId, lang, model, cancellationToken).ConfigureAwait(false);
+        return result is null ? NotFound() : Ok(result);
     }
 
     [HttpGet("Tasks")]
