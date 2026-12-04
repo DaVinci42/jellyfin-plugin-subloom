@@ -19,9 +19,9 @@ On-demand bilingual subtitle generation plugin for **Jellyfin 12.4 (.NET 10)** p
 
 ## Installation
 
-1. In Jellyfin Dashboard → **Plugins → Repositories**, add your repository's `manifest.json` URL:
+1. In Jellyfin Dashboard → **Plugins → Repositories**, add the latest release `manifest.json` URL:
    ```text
-   https://raw.githubusercontent.com/<owner>/jellyfin-plugin-subloom/main/manifest.json
+   https://github.com/<owner>/jellyfin-plugin-subloom/releases/latest/download/manifest.json
    ```
 2. Install **SubLoom** from the Catalog and restart Jellyfin.
 3. Open **Dashboard → Plugins → SubLoom** and configure:
@@ -58,4 +58,4 @@ dotnet build --configuration Release
 dotnet test --configuration Release
 ```
 
-Target Jellyfin version and ABI are anchored centrally in `Directory.Build.props` and `Directory.Packages.props`. Tagging `vX.Y.Z` triggers `.github/workflows/release.yml` to build, package via `jprm`, create a GitHub Release, and update `manifest.json`.
+Target Jellyfin version and ABI are anchored centrally in `Directory.Build.props` and `Directory.Packages.props`. Tagging `vX.Y.Z` triggers `.github/workflows/release.yml` to build, package via `jprm`, append to the previous release's `manifest.json`, and publish both the `.zip` and `manifest.json` as GitHub Release assets.

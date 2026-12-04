@@ -16,7 +16,7 @@
 - **Runtime / SDK**: `.NET 10` (`net10.0`)
 - **Dev environment**: Nix Flake + `direnv` (`flake.nix`, `.envrc` with `use flake`) providing `dotnet-sdk_10`, `ffmpeg`, `sqlite`, and `uv`.
 - **Single source of truth**: `Directory.Build.props` pins `<JellyfinVersion>`, `<JellyfinTargetAbi>`, and `<TargetFramework>`, and `Directory.Packages.props` centrally manages all NuGet versions (including pinning `Microsoft.Data.Sqlite` to `10.0.14` to match the Jellyfin 12.4 host runtime). `Jellyfin.Controller`, `Jellyfin.Model`, and `Microsoft.Data.Sqlite` are referenced with `<ExcludeAssets>runtime</ExcludeAssets>` in the plugin project so host assemblies are never bundled (the test project references them normally at runtime).
-- **Distribution**: Standard Jellyfin plugin repository (`build.yaml` + `jprm` packaging -> GitHub Release `.zip` -> `manifest.json`). Plugin version evolves independently (4-part semver); compatibility is declared strictly via `targetAbi`.
+- **Distribution**: Standard Jellyfin plugin repository (`build.yaml` + `jprm` packaging -> GitHub Release assets `.zip` + `manifest.json` served via `releases/latest/download/manifest.json`). Plugin version evolves independently (4-part semver); compatibility is declared strictly via `targetAbi`.
 
 ## Core Architecture & Design Decisions
 
@@ -62,7 +62,6 @@ jellyfin-plugin-subloom/
 ├── Directory.Build.props              # Single source of truth for JellyfinVersion & TFM
 ├── Directory.Packages.props           # Central NuGet package version management
 ├── build.yaml                         # jprm packaging metadata
-├── manifest.json                      # Jellyfin plugin repository manifest
 ├── Jellyfin.Plugin.SubLoom.sln
 ├── Jellyfin.Plugin.SubLoom/
 │   ├── Plugin.cs
@@ -98,4 +97,4 @@ All 6 core implementation phases are complete and verified locally (`dotnet buil
 3. **Phase 3 - SQLite Persistence & Cleanup** *(done)*: WAL-mode `SubLoomStore` (`series_glossaries`, `glossary_terms`, `translation_jobs`, `translation_cues`), `GlossarySerializer` (JSON/CSV), cascade delete & `SweepOrphansAsync` with tests.
 4. **Phase 4 - LLM & Context Engine** *(done)*: `SubLoomChatClientFactory` (`Microsoft.Extensions.AI.OpenAI`), `RotatingKeyChatClient` (multi-key failover), `LlmJsonParser`, `GlossaryFilter` (per-chunk + fixed Cast Block), `GlossaryExtractor`, `TermFixer` with `FakeChatClient` tests.
 5. **Phase 5 - Rx.NET Translation Pipeline** *(done)*: `SceneChunker`, reactive `TranslationPipeline` (`Merge(maxConcurrent)`, recursive batch-halving, SQLite checkpoint resume, optional refine pass), `JobCoordinator` (`ReplaySubject` dedup/progress/cancel) with pipeline tests.
-6. **Phase 6 - Jellyfin Integration & Release Automation** *(done)*: `SubLoomSubtitleProvider`, `MetadataCollector`, `MediaLifecycleCleanupService` (`ItemRemoved`), `OrphanCleanupTask` (`IScheduledTask`), `SubLoomController` REST API, updated `configPage.html`, `manifest.json`, and `.github/workflows/{ci,release}.yml`.
+6. **Phase 6 - Jellyfin Integration & Release Automation** *(done)*: `SubLoomSubtitleProvider`, `MetadataCollector`, `MediaLifecycleCleanupService` (`ItemRemoved`), `OrphanCleanupTask` (`IScheduledTask`), `SubLoomController` REST API, updated `configPage.html`, and `.github/workflows/{ci,release}.yml` (publishing `.zip` + `manifest.json` as GitHub Release assets).

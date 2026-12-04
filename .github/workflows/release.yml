@@ -30,7 +30,7 @@ jobs:
       - name: Install jprm
         run: pip install jprm
 
-      - name: Build plugin zip with jprm
+      - name: Build plugin zip and update release manifest
         id: package
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -39,21 +39,20 @@ jobs:
           mkdir -p artifacts
           jprm --verbosity=debug plugin build . --output=artifacts --version="${FOUR_PART}"
           ZIP_FILE=$(ls artifacts/*.zip | head -n 1)
+          ZIP_NAME=$(basename "${ZIP_FILE}")
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${ZIP_NAME}"
+
+          LATEST_MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/manifest.json"
+          if ! curl -fsSL "${LATEST_MANIFEST_URL}" -o artifacts/manifest.json; then
+            echo '[]' > artifacts/manifest.json
+          fi
+
+          jprm repo add --url="${DOWNLOAD_URL}" artifacts/manifest.json "${ZIP_FILE}"
           echo "zip_file=${ZIP_FILE}" >> "$GITHUB_OUTPUT"
-          echo "version=${FOUR_PART}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.package.outputs.zip_file }}
-
-      - name: Update manifest.json
-        run: |
-          ZIP_NAME=$(basename "${{ steps.package.outputs.zip_file }}")
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${ZIP_NAME}"
-          jprm repo add --url="${DOWNLOAD_URL}" manifest.json "${{ steps.package.outputs.zip_file }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add manifest.json build.yaml
-          git commit -m "chore: update manifest for ${GITHUB_REF_NAME}" || true
-          git push origin HEAD:main || git push origin HEAD:master
+          files: |
+            ${{ steps.package.outputs.zip_file }}
+            artifacts/manifest.json
