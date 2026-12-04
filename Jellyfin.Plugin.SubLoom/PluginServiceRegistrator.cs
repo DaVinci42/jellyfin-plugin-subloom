@@ -27,7 +27,9 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<ISourceExtractor>(sp =>
         {
             var encoder = sp.GetService<IMediaEncoder>();
-            return new SourceExtractor(encoder?.EncoderPath, encoder?.ProbePath);
+            return new SourceExtractor(
+                () => encoder?.EncoderPath,
+                () => encoder?.ProbePath);
         });
 
         serviceCollection.AddSingleton<ISubLoomChatClientFactory, SubLoomChatClientFactory>();

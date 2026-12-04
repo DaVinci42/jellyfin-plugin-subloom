@@ -41,13 +41,49 @@ public sealed class SourceExtractor : ISourceExtractor
         "text"
     };
 
-    private readonly string _ffmpegPath;
-    private readonly string _ffprobePath;
+    private readonly Func<string?> _ffmpegPathProvider;
+    private readonly Func<string?> _ffprobePathProvider;
 
     public SourceExtractor(string? ffmpegPath = null, string? ffprobePath = null)
+        : this(() => ffmpegPath, () => ffprobePath)
     {
-        _ffmpegPath = string.IsNullOrWhiteSpace(ffmpegPath) ? "ffmpeg" : ffmpegPath;
-        _ffprobePath = string.IsNullOrWhiteSpace(ffprobePath) ? "ffprobe" : ffprobePath;
+    }
+
+    public SourceExtractor(Func<string?> ffmpegPathProvider, Func<string?> ffprobePathProvider)
+    {
+        _ffmpegPathProvider = ffmpegPathProvider;
+        _ffprobePathProvider = ffprobePathProvider;
+    }
+
+    private string ResolveFfmpegPath()
+    {
+        var configured = _ffmpegPathProvider();
+        return string.IsNullOrWhiteSpace(configured) ? "ffmpeg" : configured;
+    }
+
+    private string ResolveFfprobePath()
+    {
+        var configured = _ffprobePathProvider();
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return configured;
+        }
+
+        var ffmpeg = _ffmpegPathProvider();
+        if (!string.IsNullOrWhiteSpace(ffmpeg))
+        {
+            var dir = Path.GetDirectoryName(ffmpeg);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                var sibling = Path.Combine(dir, OperatingSystem.IsWindows() ? "ffprobe.exe" : "ffprobe");
+                if (File.Exists(sibling))
+                {
+                    return sibling;
+                }
+            }
+        }
+
+        return "ffprobe";
     }
 
     public async Task<bool> HasAvailableSourceAsync(
@@ -233,7 +269,7 @@ public sealed class SourceExtractor : ISourceExtractor
             mediaPath
         };
 
-        var output = await RunProcessCaptureStdoutAsync(_ffprobePath, args, cancellationToken).ConfigureAwait(false);
+        var output = await RunProcessCaptureStdoutAsync(ResolveFfprobePath(), args, cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(output))
         {
             return null;
@@ -404,7 +440,7 @@ public sealed class SourceExtractor : ISourceExtractor
         args.Add("srt");
         args.Add("pipe:1");
 
-        return await RunProcessCaptureStdoutAsync(_ffmpegPath, args, cancellationToken).ConfigureAwait(false);
+        return await RunProcessCaptureStdoutAsync(ResolveFfmpegPath(), args, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<string> RunProcessCaptureStdoutAsync(
