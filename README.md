@@ -21,7 +21,7 @@ On-demand bilingual subtitle generation plugin for **Jellyfin 12.4 (.NET 10)** p
 
 1. In Jellyfin Dashboard → **Plugins → Repositories**, add the latest release `manifest.json` URL:
    ```text
-   https://github.com/<owner>/jellyfin-plugin-subloom/releases/latest/download/manifest.json
+   https://github.com/DaVinci42/jellyfin-plugin-subloom/releases/latest/download/manifest.json
    ```
 2. Install **SubLoom** from the Catalog and restart Jellyfin.
 3. Open **Dashboard → Plugins → SubLoom** and configure:
