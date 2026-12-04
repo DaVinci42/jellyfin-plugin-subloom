@@ -39,6 +39,8 @@ public sealed class WebUiInjectionMiddleware
         }
 
         context.Request.Headers.Remove("Accept-Encoding");
+        context.Request.Headers.Remove("If-None-Match");
+        context.Request.Headers.Remove("If-Modified-Since");
 
         var originalBody = context.Response.Body;
         await using var buffer = new MemoryStream();

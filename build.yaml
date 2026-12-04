@@ -24,4 +24,4 @@ artifacts:
   - "System.Memory.Data.dll"
   - "System.Numerics.Tensors.dll"
 changelog: >
-  Fix GitHub Release manifest sourceUrl formatting for jprm flat assets and enable automatic GitHub release notes.
+  Fix Web UI client.js admin check race before ApiClient initializes and bypass stale 304 ETag caching on index.html injection.

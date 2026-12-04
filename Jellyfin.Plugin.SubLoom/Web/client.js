@@ -10,31 +10,37 @@
     const SUPPORTED_TYPES = new Set(['Movie', 'Season', 'Episode']);
     let pollTimer = null;
     let currentRenderedId = null;
-    let isAdminPromise = null;
+    let cachedAdminUserId = null;
+    let cachedIsAdmin = false;
 
     function getApiClient() {
         return window.ApiClient || null;
     }
 
-    function checkIsAdmin() {
-        if (!isAdminPromise) {
-            isAdminPromise = new Promise(function (resolve) {
-                const client = getApiClient();
-                if (!client || typeof client.getCurrentUser !== 'function') {
-                    resolve(false);
-                    return;
-                }
-                client.getCurrentUser().then(
-                    function (user) {
-                        resolve(!!(user && user.Policy && user.Policy.IsAdministrator));
-                    },
-                    function () {
-                        resolve(false);
-                    }
-                );
-            });
+    async function checkIsAdmin() {
+        const client = getApiClient();
+        if (!client || typeof client.getCurrentUser !== 'function') {
+            return false;
         }
-        return isAdminPromise;
+
+        const userId = typeof client.getCurrentUserId === 'function' ? client.getCurrentUserId() : null;
+        if (!userId) {
+            return false;
+        }
+
+        if (cachedAdminUserId === userId) {
+            return cachedIsAdmin;
+        }
+
+        try {
+            const user = await client.getCurrentUser();
+            const isAdmin = !!(user && user.Policy && user.Policy.IsAdministrator);
+            cachedAdminUserId = userId;
+            cachedIsAdmin = isAdmin;
+            return isAdmin;
+        } catch (err) {
+            return false;
+        }
     }
 
     function parseDetailsItemId() {
@@ -119,12 +125,18 @@
     }
 
     function findAnchorContainer() {
-        const activePage = document.querySelector('.page:not(.hide) .mainDetailButtons')
+        return document.querySelector('.itemDetailPage:not(.hide) .mainDetailButtons')
+            || document.querySelector('.page:not(.hide) .mainDetailButtons')
+            || document.querySelector('.detailPagePrimaryContent .mainDetailButtons')
             || document.querySelector('.mainDetailButtons');
-        return activePage;
     }
 
+    let mounting = false;
     async function mountForCurrentPage() {
+        if (mounting) {
+            return;
+        }
+
         const itemId = parseDetailsItemId();
         if (!itemId) {
             stopPolling();
@@ -142,99 +154,104 @@
             return;
         }
 
-        const isAdmin = await checkIsAdmin();
-        if (!isAdmin) {
-            return;
-        }
-
-        const client = getApiClient();
-        if (!client) {
-            return;
-        }
-
-        let item;
+        mounting = true;
         try {
-            item = await client.getItem(client.getCurrentUserId(), itemId);
-        } catch (err) {
-            return;
-        }
-
-        if (!item || !SUPPORTED_TYPES.has(item.Type)) {
-            return;
-        }
-
-        const latestAnchor = findAnchorContainer();
-        if (!latestAnchor || !latestAnchor.parentElement) {
-            return;
-        }
-
-        const stale = latestAnchor.parentElement.querySelector('#' + CONTAINER_ID);
-        if (stale) {
-            stale.remove();
-        }
-
-        stopPolling();
-        currentRenderedId = itemId;
-
-        const bar = document.createElement('div');
-        bar.id = CONTAINER_ID;
-        bar.style.cssText = 'display:flex; flex-wrap:wrap; align-items:center; gap:0.55em; margin-top:0.85em; padding:0.5em 0.75em; border-radius:6px; background:rgba(255,255,255,0.06); width:fit-content;';
-
-        const badge = document.createElement('span');
-        badge.style.cssText = 'font-size:0.85em; opacity:0.9; margin-right:0.35em;';
-        badge.textContent = 'SubLoom · Checking...';
-
-        const buttons = {};
-        buttons.generate = createButton('Generate', 'Generate bilingual SRT subtitles via SubLoom', async function () {
-            badge.textContent = 'SubLoom · Starting...';
-            buttons.generate.disabled = true;
-            try {
-                await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Generate`);
-                await refreshStatusInto(itemId, badge, buttons);
-            } catch (err) {
-                badge.textContent = 'SubLoom · Generate failed';
-                buttons.generate.disabled = false;
-            }
-        });
-
-        buttons.refresh = createButton('Refresh', 'Force re-translate with the current LLM model', async function () {
-            if (!window.confirm('Re-translate subtitles with the current LLM model and overwrite existing SubLoom SRT?')) {
+            const isAdmin = await checkIsAdmin();
+            if (!isAdmin) {
                 return;
             }
-            badge.textContent = 'SubLoom · Refreshing...';
-            buttons.refresh.disabled = true;
-            try {
-                await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Refresh`);
-                await refreshStatusInto(itemId, badge, buttons);
-            } catch (err) {
-                badge.textContent = 'SubLoom · Refresh failed';
-                buttons.refresh.disabled = false;
-            }
-        });
 
-        buttons.del = createButton('Delete', 'Cancel running jobs and delete SubLoom cache & generated SRT files', async function () {
-            if (!window.confirm('Delete SubLoom cached translations and generated *.subloom.srt files for this item?')) {
+            const client = getApiClient();
+            if (!client) {
                 return;
             }
-            badge.textContent = 'SubLoom · Deleting...';
+
+            let item;
             try {
-                const res = await apiRequest('DELETE', `SubLoom/Items/${encodeURIComponent(itemId)}`);
-                stopPolling();
-                badge.textContent = `SubLoom · Deleted (${res.DeletedFiles || 0} file, ${res.DeletedCacheJobs || 0} cache)`;
-                buttons.generate.disabled = false;
-                buttons.refresh.disabled = false;
+                item = await client.getItem(client.getCurrentUserId(), itemId);
             } catch (err) {
-                badge.textContent = 'SubLoom · Delete failed';
+                return;
             }
-        });
 
-        bar.appendChild(badge);
-        bar.appendChild(buttons.generate);
-        bar.appendChild(buttons.refresh);
-        bar.appendChild(buttons.del);
+            if (!item || !SUPPORTED_TYPES.has(item.Type)) {
+                return;
+            }
 
-        latestAnchor.insertAdjacentElement('afterend', bar);
-        await refreshStatusInto(itemId, badge, buttons);
+            const latestAnchor = findAnchorContainer();
+            if (!latestAnchor || !latestAnchor.parentElement) {
+                return;
+            }
+
+            const stale = latestAnchor.parentElement.querySelector('#' + CONTAINER_ID);
+            if (stale) {
+                stale.remove();
+            }
+
+            stopPolling();
+            currentRenderedId = itemId;
+
+            const bar = document.createElement('div');
+            bar.id = CONTAINER_ID;
+            bar.style.cssText = 'display:flex; flex-wrap:wrap; align-items:center; gap:0.55em; margin-top:0.85em; padding:0.5em 0.75em; border-radius:6px; background:rgba(255,255,255,0.08); width:fit-content;';
+
+            const badge = document.createElement('span');
+            badge.style.cssText = 'font-size:0.85em; opacity:0.9; margin-right:0.35em;';
+            badge.textContent = 'SubLoom · Checking...';
+
+            const buttons = {};
+            buttons.generate = createButton('Generate', 'Generate bilingual SRT subtitles via SubLoom', async function () {
+                badge.textContent = 'SubLoom · Starting...';
+                buttons.generate.disabled = true;
+                try {
+                    await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Generate`);
+                    await refreshStatusInto(itemId, badge, buttons);
+                } catch (err) {
+                    badge.textContent = 'SubLoom · Generate failed';
+                    buttons.generate.disabled = false;
+                }
+            });
+
+            buttons.refresh = createButton('Refresh', 'Force re-translate with the current LLM model', async function () {
+                if (!window.confirm('Re-translate subtitles with the current LLM model and overwrite existing SubLoom SRT?')) {
+                    return;
+                }
+                badge.textContent = 'SubLoom · Refreshing...';
+                buttons.refresh.disabled = true;
+                try {
+                    await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Refresh`);
+                    await refreshStatusInto(itemId, badge, buttons);
+                } catch (err) {
+                    badge.textContent = 'SubLoom · Refresh failed';
+                    buttons.refresh.disabled = false;
+                }
+            });
+
+            buttons.del = createButton('Delete', 'Cancel running jobs and delete SubLoom cache & generated SRT files', async function () {
+                if (!window.confirm('Delete SubLoom cached translations and generated *.subloom.srt files for this item?')) {
+                    return;
+                }
+                badge.textContent = 'SubLoom · Deleting...';
+                try {
+                    const res = await apiRequest('DELETE', `SubLoom/Items/${encodeURIComponent(itemId)}`);
+                    stopPolling();
+                    badge.textContent = `SubLoom · Deleted (${res.DeletedFiles || 0} file, ${res.DeletedCacheJobs || 0} cache)`;
+                    buttons.generate.disabled = false;
+                    buttons.refresh.disabled = false;
+                } catch (err) {
+                    badge.textContent = 'SubLoom · Delete failed';
+                }
+            });
+
+            bar.appendChild(badge);
+            bar.appendChild(buttons.generate);
+            bar.appendChild(buttons.refresh);
+            bar.appendChild(buttons.del);
+
+            latestAnchor.insertAdjacentElement('afterend', bar);
+            await refreshStatusInto(itemId, badge, buttons);
+        } finally {
+            mounting = false;
+        }
     }
 
     let scheduled = false;
