@@ -1,0 +1,100 @@
+# SubLoom (`jellyfin-plugin-subloom`)
+
+> **Maintenance Rule**: Whenever architecture, module boundaries, database schema, configuration fields, build/test commands, or phased milestones change, you **MUST** update this `AGENTS.md` in the same change so it remains the single source of truth.
+
+## Overview
+
+**SubLoom** is a native Jellyfin plugin (`net10.0`) that generates bilingual subtitles on demand using user-supplied OpenAI-compatible LLM providers.
+
+- **Trigger model**: Manual, on-demand via Jellyfin's native `ISubtitleProvider` ("Edit Subtitles -> Search").
+- **Source subtitles**: Existing sidecar subtitles first, falling back to embedded soft subtitles extracted via `ffmpeg`. **No ASR / speech-to-text.**
+- **Languages**: Language-agnostic pipeline with sensible defaults for Chinese (target language on top, source language below). Language pair is derived from Jellyfin's search request and video audio/subtitle tracks.
+
+## Target Environment & Version Anchoring
+
+- **Jellyfin Server**: `12.4` (`targetAbi: 12.4.0.0`, `AssemblyVersion: 12.4.0`)
+- **Runtime / SDK**: `.NET 10` (`net10.0`)
+- **Dev environment**: Nix Flake + `direnv` (`flake.nix`, `.envrc` with `use flake`) providing `dotnet-sdk_10`, `ffmpeg`, `sqlite`, and `uv`.
+- **Single source of truth**: `Directory.Build.props` pins `<JellyfinVersion>`, `<JellyfinTargetAbi>`, and `<TargetFramework>`. `Jellyfin.Controller` and `Jellyfin.Model` are referenced with `<ExcludeAssets>runtime</ExcludeAssets>` so host assemblies are never bundled.
+- **Distribution**: Standard Jellyfin plugin repository (`build.yaml` + `jprm` packaging -> GitHub Release `.zip` -> `manifest.json`). Plugin version evolves independently (4-part semver); compatibility is declared strictly via `targetAbi`.
+
+## Core Architecture & Design Decisions
+
+### 1. Unified Stack & Reactive Orchestration
+- Single native C# plugin (no external companion service).
+- **`System.Reactive` (Rx.NET)** orchestrates the translation pipeline:
+  - `JobCoordinator` deduplicates concurrent clicks per item/language, broadcasts live progress via `ReplaySubject`, and keeps jobs alive across reverse-proxy timeouts.
+  - Chunk translation runs through `Merge(maxConcurrent)` with cooperative `CancellationToken` propagation, exponential backoff retry, and recursive **batch halving** on JSON validation failure or provider moderation.
+
+### 2. LLM Layer
+- Built on **`Microsoft.Extensions.AI`** + **`Microsoft.Extensions.AI.OpenAI`** (`IChatClient`) rather than hand-rolled HTTP clients.
+- Supports any standard OpenAI-compatible `/v1/chat/completions` endpoint.
+- Uses `DelegatingChatClient` middleware for comma-separated **multi-API-key rotation** and 429/5xx failover.
+- Two model slots: `MainModel` (translation & optional refine pass) and `FastModel` (glossary NER pre-pass & term-fix; defaults to `MainModel`).
+
+### 3. Dual-Format Output (Shared Cache)
+Both entries appear in Jellyfin's subtitle search and render from the same cached bilingual cues (zero extra LLM calls when switching formats):
+- **`SubLoom Bilingual (SRT)`**: Clean two-line output (`Target\nSource`) with **no HTML tags**, respecting every client's native subtitle styling.
+- **`SubLoom Bilingual (ASS)`**: 1080p baseline (`PlayResX: 1920, PlayResY: 1080`) with two distinct styles (Primary: larger white sans-serif; Secondary: smaller light-gray/slightly transparent below), relying on Jellyfin's configured Fallback Font for cross-client consistency.
+
+### 4. Context & Glossary Pipeline (Inspired by `TranslateBooksWithLLMs`)
+1. **Jellyfin Metadata**: Pull `Series` / `Season` / `Episode` title, `OriginalTitle`, `Overview`, `Genres`, and `People` (`Role`) directly via `ILibraryManager`.
+2. **Series-scoped Glossary & Cast (SQLite)**: Keyed by `(series_id, source_lang, target_lang)` (movies use `item_id`). Pre-pass runs incremental NER extraction (`{source, target, category, gender}`) and locks previously established renderings across episodes.
+3. **Per-chunk Glossary Filter**: Inject only terms matching the current chunk (Latin word-boundary / CJK substring, longest-first, capped) to save tokens and keep focus.
+4. **Fixed Cast Block**: Inject gendered character/addressing entries identically into **every chunk's** system prefix to prevent pronoun drift and maximize LLM prompt-cache hit rates.
+5. **Scene Chunking & Sliding Window**: Split by subtitle silence gaps (`> 2.5s`) into ~30-50 cue batches, attaching read-only previous context (source + translation) and next preview (source only).
+6. **Post-processing & Optional Refine**: CJK-aware punctuation cleanup, untranslated-line detection/retry, optional second-pass literary refine, and **Term-Fix** (literal or lightweight LLM targeted correction on already-cached subtitles without re-translating the whole episode).
+
+### 5. Persistence & Lifecycle Cleanup
+- **SQLite (`Microsoft.Data.Sqlite`, WAL mode)** stores:
+  - `series_glossaries` / `glossary_terms` (with JSON/CSV import & export fallback)
+  - `translation_jobs` / `translation_cues` (per-batch checkpoints + rendered source of truth)
+- **Automatic cleanup**:
+  - Real-time: subscribe to `ILibraryManager.ItemRemoved` to cascade-delete episode jobs or series/movie glossaries and jobs.
+  - Fallback: low-frequency `IScheduledTask` orphan sweeper checks stored IDs against `ILibraryManager.GetItemById` and runs `PRAGMA incremental_vacuum`.
+
+## Repository Layout
+
+```text
+jellyfin-plugin-subloom/
+├── AGENTS.md
+├── flake.nix / flake.lock / .envrc
+├── Directory.Build.props              # Single source of truth for JellyfinVersion & TFM
+├── build.yaml                         # jprm packaging metadata
+├── manifest.json                      # Jellyfin plugin repository manifest
+├── Jellyfin.Plugin.SubLoom.sln
+├── Jellyfin.Plugin.SubLoom/
+│   ├── Plugin.cs
+│   ├── PluginServiceRegistrator.cs
+│   ├── Configuration/                 # PluginConfiguration + configPage.html
+│   ├── Providers/                     # SubLoomSubtitleProvider (ISubtitleProvider)
+│   ├── Api/                           # Tasks, Glossary CRUD/Import/Export, Term-Fix
+│   ├── Pipeline/                      # Rx.NET JobCoordinator, TranslationPipeline, SceneChunker
+│   ├── Context/                       # MetadataCollector, GlossaryExtractor/Filter, TermFixer
+│   ├── Storage/                       # SQLite store, migrations, orphan cleanup
+│   ├── Subtitles/                     # SourceExtractor, SRT/ASS parser & renderers, PostProcessor
+│   └── Llm/                           # IChatClient factory, key-rotation middleware
+└── Jellyfin.Plugin.SubLoom.Tests/     # xUnit tests (pure unit, FakeChatClient Rx, ffmpeg fixture)
+```
+
+## Development Commands
+
+```bash
+# Enter dev shell (automatic with direnv)
+nix develop
+
+# Build and test (no Jellyfin server required)
+dotnet build
+dotnet test
+```
+
+## Phased Implementation Plan
+
+Implement and verify one phase at a time to keep commits small, focused, and reviewable:
+
+1. **Phase 1 - Project Skeleton & Version Anchoring**: `Directory.Build.props`, `build.yaml`, `.sln`, `Jellyfin.Plugin.SubLoom` minimal plugin entry + configuration model/page, `Jellyfin.Plugin.SubLoom.Tests`, verify `dotnet build` & `dotnet test`.
+2. **Phase 2 - Subtitle Core**: Language code normalization, SRT parser/renderer (clean bilingual, target-on-top), ASS renderer (1080p dual-style), CJK-aware post-processor, `ffmpeg` embedded + sidecar `SourceExtractor` with unit/fixture tests.
+3. **Phase 3 - SQLite Persistence & Cleanup**: WAL-mode schema (`series_glossaries`, `glossary_terms`, `translation_jobs`, `translation_cues`), checkpoint read/write, JSON/CSV import/export, cascade delete & orphan sweep logic with tests.
+4. **Phase 4 - LLM & Context Engine**: `Microsoft.Extensions.AI.OpenAI` client factory + multi-key rotation `DelegatingChatClient`, `GlossaryFilter` (per-chunk + Cast Block), `GlossaryExtractor`, `TermFixer`, tested via in-memory `FakeChatClient`.
+5. **Phase 5 - Rx.NET Translation Pipeline**: `SceneChunker` (silence gap + sliding window), reactive `TranslationPipeline` (`Merge(maxConcurrent)`, JSON validation, recursive batch-halving, checkpoint resume), `JobCoordinator` (`ReplaySubject` dedup/progress/cancel) with pipeline tests.
+6. **Phase 6 - Jellyfin Integration & Release Automation**: `SubLoomSubtitleProvider`, `MetadataCollector`, `ItemRemoved` listener + orphan `IScheduledTask`, REST API + settings UI, `manifest.json` & GitHub Actions (`jprm` release workflow).
