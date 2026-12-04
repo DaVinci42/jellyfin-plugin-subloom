@@ -25,6 +25,13 @@ public sealed record GlossaryImportDto(
     string Format,
     string Content);
 
+public sealed record TestConnectionRequestDto(
+    string? BaseUrl,
+    string? ApiKeys,
+    string? MainModel,
+    string? FastModel,
+    int? TimeoutSeconds);
+
 [ApiController]
 [Authorize(Policy = "RequiresElevation")]
 [Route("SubLoom")]
@@ -34,6 +41,7 @@ public sealed class SubLoomController : ControllerBase
     private readonly JobCoordinator _jobCoordinator;
     private readonly SubtitleDeliveryService _deliveryService;
     private readonly ISubLoomChatClientFactory _chatClientFactory;
+    private readonly LlmConnectionTester _connectionTester;
     private readonly TermFixer _termFixer;
     private readonly ILibraryManager _libraryManager;
 
@@ -42,6 +50,7 @@ public sealed class SubLoomController : ControllerBase
         JobCoordinator jobCoordinator,
         SubtitleDeliveryService deliveryService,
         ISubLoomChatClientFactory chatClientFactory,
+        LlmConnectionTester connectionTester,
         TermFixer termFixer,
         ILibraryManager libraryManager)
     {
@@ -49,8 +58,29 @@ public sealed class SubLoomController : ControllerBase
         _jobCoordinator = jobCoordinator;
         _deliveryService = deliveryService;
         _chatClientFactory = chatClientFactory;
+        _connectionTester = connectionTester;
         _termFixer = termFixer;
         _libraryManager = libraryManager;
+    }
+
+    [HttpPost("TestConnection")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<ConnectionTestResult>> TestConnection(
+        [FromBody] TestConnectionRequestDto? request,
+        CancellationToken cancellationToken)
+    {
+        var saved = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        var effective = new PluginConfiguration
+        {
+            BaseUrl = !string.IsNullOrWhiteSpace(request?.BaseUrl) ? request.BaseUrl.Trim() : saved.BaseUrl,
+            ApiKeys = request?.ApiKeys is not null ? request.ApiKeys.Trim() : saved.ApiKeys,
+            MainModel = !string.IsNullOrWhiteSpace(request?.MainModel) ? request.MainModel.Trim() : saved.MainModel,
+            FastModel = request?.FastModel is not null ? request.FastModel.Trim() : saved.FastModel,
+            TimeoutSeconds = request?.TimeoutSeconds is > 0 ? request.TimeoutSeconds.Value : Math.Min(saved.TimeoutSeconds, 30)
+        };
+
+        var result = await _connectionTester.TestAsync(effective, cancellationToken).ConfigureAwait(false);
+        return Ok(result);
     }
 
     [HttpGet("client.js")]

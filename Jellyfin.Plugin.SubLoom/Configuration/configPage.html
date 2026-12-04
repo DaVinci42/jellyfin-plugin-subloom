@@ -74,10 +74,14 @@
                         </label>
                     </div>
 
-                    <div>
-                        <button is="emby-button" type="submit" class="raised button-submit block">
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.75em; margin-top:1.25em;">
+                        <button is="emby-button" type="submit" class="raised button-submit">
                             <span>Save</span>
                         </button>
+                        <button id="SubLoomTestConnection" is="emby-button" type="button" class="raised">
+                            <span>Test Connection</span>
+                        </button>
+                        <div id="SubLoomTestResult" style="display:flex; flex-direction:column; gap:0.15em; font-size:0.85em; line-height:1.35;"></div>
                     </div>
                 </form>
 
@@ -149,6 +153,53 @@
                     });
                 });
                 return false;
+            });
+
+            document.querySelector('#SubLoomTestConnection').addEventListener('click', async function () {
+                const btn = this;
+                const statusEl = document.querySelector('#SubLoomTestResult');
+                btn.disabled = true;
+                statusEl.innerHTML = '';
+                const loadingLine = document.createElement('div');
+                loadingLine.style.color = 'var(--jf-palette-text-secondary, hsla(0,0%,100%,0.7))';
+                loadingLine.textContent = 'Testing connection...';
+                statusEl.appendChild(loadingLine);
+
+                try {
+                    const payload = {
+                        BaseUrl: document.querySelector('#BaseUrl').value.trim(),
+                        ApiKeys: document.querySelector('#ApiKeys').value.trim(),
+                        MainModel: document.querySelector('#MainModel').value.trim(),
+                        FastModel: document.querySelector('#FastModel').value.trim(),
+                        TimeoutSeconds: parseInt(document.querySelector('#TimeoutSeconds').value, 10) || 30
+                    };
+                    const res = await ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('SubLoom/TestConnection'),
+                        data: JSON.stringify(payload),
+                        contentType: 'application/json',
+                        dataType: 'json'
+                    });
+                    statusEl.innerHTML = '';
+                    (res.Results || []).forEach(function (r) {
+                        const line = document.createElement('div');
+                        line.style.color = r.Ok
+                            ? 'var(--jf-palette-primary-main, #00a4dc)'
+                            : 'var(--jf-palette-error-light, #d15353)';
+                        line.textContent = r.Ok
+                            ? r.Slot + ' (' + r.Model + '): OK (' + r.ElapsedMs + ' ms)'
+                            : r.Slot + ' (' + r.Model + '): ' + (r.Error || 'Failed');
+                        statusEl.appendChild(line);
+                    });
+                } catch (err) {
+                    statusEl.innerHTML = '';
+                    const errLine = document.createElement('div');
+                    errLine.style.color = 'var(--jf-palette-error-light, #d15353)';
+                    errLine.textContent = 'Test failed: ' + (err && err.statusText ? err.statusText : err);
+                    statusEl.appendChild(errLine);
+                } finally {
+                    btn.disabled = false;
+                }
             });
 
             document.querySelector('#SubLoomRefreshStatus').addEventListener('click', refreshSubLoomStatus);

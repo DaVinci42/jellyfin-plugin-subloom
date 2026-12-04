@@ -113,6 +113,56 @@ public sealed class LlmAndContextTests
         Assert.Equal("卢蒙工业一直在盯着我们", smartCues[0].TranslatedText);
     }
 
+    [Fact]
+    public async Task LlmConnectionTester_ProbesMainAndDistinctFastModel()
+    {
+        var probedSlots = new List<LlmModelSlot>();
+        var factory = new DelegateFactory(slot =>
+        {
+            probedSlots.Add(slot);
+            return new FakeChatClient((_, _) => new ChatResponse(new ChatMessage(ChatRole.Assistant, "OK")));
+        });
+
+        var tester = new LlmConnectionTester(factory);
+        var config = new Jellyfin.Plugin.SubLoom.Configuration.PluginConfiguration
+        {
+            MainModel = "copilot/gemini-4-neon",
+            FastModel = "copilot/gemini-3.8-flash"
+        };
+
+        var result = await tester.TestAsync(config);
+
+        Assert.True(result.Ok);
+        Assert.Equal([LlmModelSlot.Main, LlmModelSlot.Fast], probedSlots);
+        Assert.Equal(2, result.Results.Count);
+        Assert.All(result.Results, r => Assert.True(r.Ok));
+    }
+
+    [Fact]
+    public async Task LlmConnectionTester_CapturesProviderErrorsCleanly()
+    {
+        var factory = new DelegateFactory(_ => new FakeChatClient((_, _) =>
+            throw new HttpRequestException("401 Unauthorized")));
+
+        var tester = new LlmConnectionTester(factory);
+        var config = new Jellyfin.Plugin.SubLoom.Configuration.PluginConfiguration
+        {
+            MainModel = "bad-model"
+        };
+
+        var result = await tester.TestAsync(config);
+
+        Assert.False(result.Ok);
+        Assert.Single(result.Results);
+        Assert.Contains("401 Unauthorized", result.Results[0].Error);
+    }
+
+    private sealed class DelegateFactory(Func<LlmModelSlot, IChatClient> builder) : ISubLoomChatClientFactory
+    {
+        public IChatClient CreateClient(Jellyfin.Plugin.SubLoom.Configuration.PluginConfiguration configuration, LlmModelSlot slot)
+            => builder(slot);
+    }
+
     private sealed class FakeChatClient(Func<IEnumerable<ChatMessage>, ChatOptions?, ChatResponse> handler) : IChatClient
     {
         public Task<ChatResponse> GetResponseAsync(

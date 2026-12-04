@@ -40,6 +40,7 @@
 | `POST` | `/SubLoom/Items/{id}/Refresh?lang=` | Force re-translate with current model |
 | `DELETE` | `/SubLoom/Items/{id}?lang=&model=` | Cancel jobs, delete cache & `*.subloom.srt` |
 | `GET` | `/SubLoom/Tasks` | Active and stored jobs |
+| `POST` | `/SubLoom/TestConnection` | Probe configured or form-provided LLM provider & models |
 | `GET/POST` | `/SubLoom/Glossaries/{seriesId}/Export\|Import` | Glossary JSON/CSV backup & restore |
 | `POST` | `/SubLoom/Glossaries/{seriesId}/TermFix` | Targeted literal/smart term fix on cached cues |
 | `POST` | `/SubLoom/Cleanup/Orphans` | Sweep orphaned cache & glossary entries |

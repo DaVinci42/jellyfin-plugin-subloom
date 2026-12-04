@@ -35,6 +35,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         });
 
         serviceCollection.AddSingleton<ISubLoomChatClientFactory, SubLoomChatClientFactory>();
+        serviceCollection.AddSingleton<LlmConnectionTester>();
         serviceCollection.AddSingleton<IGlossaryExtractor, GlossaryExtractor>();
         serviceCollection.AddSingleton<TermFixer>();
         serviceCollection.AddSingleton<MetadataCollector>();

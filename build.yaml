@@ -1,7 +1,7 @@
 ---
 name: "SubLoom"
 guid: "c7a9d3b2-6e14-4f8a-9b52-1d8e3f4a6c90"
-version: "0.3.2.0"
+version: "0.3.3.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "On-demand bilingual SRT subtitle generation powered by OpenAI-compatible LLMs."
@@ -24,4 +24,4 @@ artifacts:
   - "System.Memory.Data.dll"
   - "System.Numerics.Tensors.dll"
 changelog: >
-  Refine detail-page UI to a borderless theme-aware divider bar below item metadata with a 2px progress line and left/right status-action separation, and add 4 uniform README screenshots.
+  Add Test Connection button and POST /SubLoom/TestConnection endpoint with parallel Main/Fast model probing and multi-line status display.
