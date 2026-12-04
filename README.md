@@ -4,7 +4,7 @@ On-demand bilingual SRT subtitle generation plugin for **Jellyfin 12.4 (.NET 10)
 
 ## Features
 
-- **Detail-page controls (Admin Web UI)**: Injects a lightweight **SubLoom** bar onto **Movie, Season, and Episode** detail pages with one-click **Generate**, **Refresh**, and **Delete** actions plus live progress polling (toggleable in settings).
+- **Detail-page controls (Admin Web UI)**: Injects native inline links (with automatic Chinese/English i18n) onto **Series, Season, Movie, and Episode** detail pages—aligned inside Jellyfin's track selector row for videos—with state-aware Generate / Regenerate / Delete actions and automatic subtitle dropdown refresh.
 - **Native `ISubtitleProvider` fallback**: Also integrates into *Edit Subtitles → Search* for non-Web clients.
 - **Clean bilingual SRT only**: Outputs pure two-line bilingual `.srt` (`Target\nSource`, zero HTML tags) so every Jellyfin client's native subtitle styling stays consistent. Generated sidecars use `*.<lang>.subloom.srt` so deletion never touches unrelated subtitles.
 - **No ASR required**: Extracts existing sidecar subtitles first, falling back to embedded soft text subtitles via `ffmpeg` (deprioritizing forced tracks and preferring original audio tracks).

@@ -6,7 +6,7 @@
 
 **SubLoom** is a native Jellyfin plugin (`net10.0`) that generates bilingual subtitles on demand using user-supplied OpenAI-compatible LLM providers.
 
-- **Trigger model**: Primary admin Web UI controls (**Generate / Refresh / Delete**) injected onto **Movie, Season, and Episode** detail pages via `WebUiInjectionMiddleware` + `/SubLoom/client.js` (toggleable via `EnableWebUiIntegration`), plus native `ISubtitleProvider` ("Edit Subtitles -> Search") fallback.
+- **Trigger model**: Primary admin Web UI controls (state-aware native inline links with automatic zh/en i18n) injected onto **Series, Season, Movie, and Episode** detail pages via `WebUiInjectionMiddleware` + `/SubLoom/client.js` (toggleable via `EnableWebUiIntegration`), plus native `ISubtitleProvider` ("Edit Subtitles -> Search") fallback.
 - **Source subtitles**: Existing sidecar subtitles first, falling back to embedded soft subtitles extracted via `ffmpeg`. **No ASR / speech-to-text.**
 - **Languages**: Language-agnostic pipeline with sensible defaults for Chinese (target language on top, source language below). Language pair is derived from Jellyfin's search request and video audio/subtitle tracks.
 
@@ -23,9 +23,9 @@
 
 ### 1. Unified Stack & Reactive Orchestration
 - Single native C# plugin (no external companion service).
-- **`System.Reactive` (Rx.NET)** orchestrates the translation pipeline:
-  - `JobCoordinator` deduplicates concurrent clicks per item/language, broadcasts live progress via `ReplaySubject`, and keeps jobs alive across reverse-proxy timeouts.
-  - Chunk translation runs through `Merge(maxConcurrent)` with cooperative `CancellationToken` propagation, exponential backoff retry, and recursive **batch halving** on JSON validation failure or provider moderation.
+- **`System.Reactive` (Rx.NET)** orchestrates the entire lifecycle as pure declarative streams (`Observable.Defer`, `SelectMany`, `Merge(maxConcurrent)`, `Scan`, `Concat`, `Catch`, `Finally`) with no manual `TaskCompletionSource` bridges:
+  - `JobCoordinator` is the single source of truth for active job state (`ReplaySubject<JobProgress>`), deduplicating concurrent requests and orchestrating sequential `Series`/`Season` batches via `EnqueueSequentialBatch`.
+  - Sidecar writing and Jellyfin metadata refresh run as a first-class `JobStage.Saving` step inside the same Rx stream so UI polling only sees `Ready` once the library has refreshed.
 
 ### 2. LLM Layer
 - Built on **`Microsoft.Extensions.AI`** + **`Microsoft.Extensions.AI.OpenAI`** (`IChatClient`) rather than hand-rolled HTTP clients.

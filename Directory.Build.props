@@ -8,7 +8,7 @@
 
     <JellyfinVersion>12.4.0</JellyfinVersion>
     <JellyfinTargetAbi>$(JellyfinVersion).0</JellyfinTargetAbi>
-    <PluginVersion>0.2.0.0</PluginVersion>
+    <PluginVersion>0.3.0.0</PluginVersion>
     <Version>$(PluginVersion)</Version>
     <AssemblyVersion>$(PluginVersion)</AssemblyVersion>
     <FileVersion>$(PluginVersion)</FileVersion>
