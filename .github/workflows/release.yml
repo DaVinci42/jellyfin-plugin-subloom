@@ -47,12 +47,27 @@ jobs:
             echo '[]' > artifacts/manifest.json
           fi
 
-          jprm repo add --url="${DOWNLOAD_URL}" artifacts/manifest.json "${ZIP_FILE}"
+          jprm repo add --url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" artifacts/manifest.json "${ZIP_FILE}"
+
+          python3 - "${FOUR_PART}" "${DOWNLOAD_URL}" <<'PY'
+          import json, sys
+          version, download_url = sys.argv[1], sys.argv[2]
+          path = "artifacts/manifest.json"
+          data = json.load(open(path, "r", encoding="utf-8"))
+          for plugin in data:
+              for v in plugin.get("versions", []):
+                  if v.get("version") == version:
+                      v["sourceUrl"] = download_url
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          PY
+
           echo "zip_file=${ZIP_FILE}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: |
             ${{ steps.package.outputs.zip_file }}
             artifacts/manifest.json

@@ -24,4 +24,4 @@ artifacts:
   - "System.Memory.Data.dll"
   - "System.Numerics.Tensors.dll"
 changelog: >
-  Add plugin logo, unify output on clean bilingual SRT, and add Movie/Season/Episode Web UI controls.
+  Fix GitHub Release manifest sourceUrl formatting for jprm flat assets and enable automatic GitHub release notes.
