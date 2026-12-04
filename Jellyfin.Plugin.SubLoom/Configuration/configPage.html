@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>SubLoom</title>
+</head>
+<body>
+    <div id="SubLoomConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="SubLoomConfigForm">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h2 class="sectionTitle">SubLoom Settings</h2>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="BaseUrl">LLM Base URL</label>
+                        <input id="BaseUrl" name="BaseUrl" type="text" is="emby-input" />
+                        <div class="fieldDescription">OpenAI-compatible endpoint, e.g. https://api.openai.com/v1</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ApiKeys">API Keys</label>
+                        <input id="ApiKeys" name="ApiKeys" type="password" is="emby-input" />
+                        <div class="fieldDescription">Comma-separated keys for automatic rotation on rate limits.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="MainModel">Main Model</label>
+                        <input id="MainModel" name="MainModel" type="text" is="emby-input" />
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="FastModel">Fast Model (Optional)</label>
+                        <input id="FastModel" name="FastModel" type="text" is="emby-input" />
+                        <div class="fieldDescription">Used for glossary extraction and term-fix. Defaults to Main Model when empty.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="MaxConcurrency">Max Concurrency</label>
+                        <input id="MaxConcurrency" name="MaxConcurrency" type="number" min="1" max="16" is="emby-input" />
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="TimeoutSeconds">Request Timeout (Seconds)</label>
+                        <input id="TimeoutSeconds" name="TimeoutSeconds" type="number" min="15" max="600" is="emby-input" />
+                    </div>
+
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="BilingualOrder">Bilingual Line Order</label>
+                        <select id="BilingualOrder" name="BilingualOrder" is="emby-select">
+                            <option value="TargetTop">Target on top, source below</option>
+                            <option value="SourceTop">Source on top, target below</option>
+                        </select>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="EnableRefinePass" name="EnableRefinePass" type="checkbox" is="emby-checkbox" />
+                            <span>Enable second-pass literary refinement</span>
+                        </label>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="AssFontName">ASS Font Name (Optional)</label>
+                        <input id="AssFontName" name="AssFontName" type="text" is="emby-input" />
+                        <div class="fieldDescription">Leave empty to use Jellyfin's configured fallback sans-serif font.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="AssPrimaryFontSize">ASS Primary Font Size (1080p)</label>
+                        <input id="AssPrimaryFontSize" name="AssPrimaryFontSize" type="number" min="24" max="120" is="emby-input" />
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="AssSecondaryFontSize">ASS Secondary Font Size (1080p)</label>
+                        <input id="AssSecondaryFontSize" name="AssSecondaryFontSize" type="number" min="18" max="96" is="emby-input" />
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="AssSecondaryColor">ASS Secondary Color</label>
+                        <input id="AssSecondaryColor" name="AssSecondaryColor" type="text" is="emby-input" />
+                    </div>
+
+                    <div>
+                        <button is="emby-button" type="submit" class="raised button-submit block">
+                            <span>Save</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        <script type="text/javascript">
+            const SubLoomConfig = {
+                pluginUniqueId: 'c7a9d3b2-6e14-4f8a-9b52-1d8e3f4a6c90'
+            };
+
+            document.querySelector('#SubLoomConfigPage').addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(SubLoomConfig.pluginUniqueId).then(function (config) {
+                    document.querySelector('#BaseUrl').value = config.BaseUrl || '';
+                    document.querySelector('#ApiKeys').value = config.ApiKeys || '';
+                    document.querySelector('#MainModel').value = config.MainModel || '';
+                    document.querySelector('#FastModel').value = config.FastModel || '';
+                    document.querySelector('#MaxConcurrency').value = config.MaxConcurrency || 3;
+                    document.querySelector('#TimeoutSeconds').value = config.TimeoutSeconds || 120;
+                    document.querySelector('#BilingualOrder').value = config.BilingualOrder || 'TargetTop';
+                    document.querySelector('#EnableRefinePass').checked = !!config.EnableRefinePass;
+                    document.querySelector('#AssFontName').value = config.AssFontName || '';
+                    document.querySelector('#AssPrimaryFontSize').value = config.AssPrimaryFontSize || 66;
+                    document.querySelector('#AssSecondaryFontSize').value = config.AssSecondaryFontSize || 42;
+                    document.querySelector('#AssSecondaryColor').value = config.AssSecondaryColor || '&H20DCDCDC';
+                    Dashboard.hideLoadingMsg();
+                });
+            });
+
+            document.querySelector('#SubLoomConfigForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(SubLoomConfig.pluginUniqueId).then(function (config) {
+                    config.BaseUrl = document.querySelector('#BaseUrl').value.trim();
+                    config.ApiKeys = document.querySelector('#ApiKeys').value.trim();
+                    config.MainModel = document.querySelector('#MainModel').value.trim();
+                    config.FastModel = document.querySelector('#FastModel').value.trim();
+                    config.MaxConcurrency = parseInt(document.querySelector('#MaxConcurrency').value, 10) || 3;
+                    config.TimeoutSeconds = parseInt(document.querySelector('#TimeoutSeconds').value, 10) || 120;
+                    config.BilingualOrder = document.querySelector('#BilingualOrder').value;
+                    config.EnableRefinePass = document.querySelector('#EnableRefinePass').checked;
+                    config.AssFontName = document.querySelector('#AssFontName').value.trim();
+                    config.AssPrimaryFontSize = parseInt(document.querySelector('#AssPrimaryFontSize').value, 10) || 66;
+                    config.AssSecondaryFontSize = parseInt(document.querySelector('#AssSecondaryFontSize').value, 10) || 42;
+                    config.AssSecondaryColor = document.querySelector('#AssSecondaryColor').value.trim() || '&H20DCDCDC';
+                    ApiClient.updatePluginConfiguration(SubLoomConfig.pluginUniqueId, config).then(function (result) {
+                        Dashboard.processPluginConfigurationUpdateResult(result);
+                    });
+                });
+                return false;
+            });
+        </script>
+    </div>
+</body>
+</html>

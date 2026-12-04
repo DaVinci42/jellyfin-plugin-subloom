@@ -15,7 +15,7 @@
 - **Jellyfin Server**: `12.4` (`targetAbi: 12.4.0.0`, `AssemblyVersion: 12.4.0`)
 - **Runtime / SDK**: `.NET 10` (`net10.0`)
 - **Dev environment**: Nix Flake + `direnv` (`flake.nix`, `.envrc` with `use flake`) providing `dotnet-sdk_10`, `ffmpeg`, `sqlite`, and `uv`.
-- **Single source of truth**: `Directory.Build.props` pins `<JellyfinVersion>`, `<JellyfinTargetAbi>`, and `<TargetFramework>`. `Jellyfin.Controller` and `Jellyfin.Model` are referenced with `<ExcludeAssets>runtime</ExcludeAssets>` so host assemblies are never bundled.
+- **Single source of truth**: `Directory.Build.props` pins `<JellyfinVersion>`, `<JellyfinTargetAbi>`, and `<TargetFramework>`, and `Directory.Packages.props` centrally manages all NuGet versions. `Jellyfin.Controller` and `Jellyfin.Model` are referenced with `<ExcludeAssets>runtime</ExcludeAssets>` in the plugin project so host assemblies are never bundled (the test project references them normally at runtime).
 - **Distribution**: Standard Jellyfin plugin repository (`build.yaml` + `jprm` packaging -> GitHub Release `.zip` -> `manifest.json`). Plugin version evolves independently (4-part semver); compatibility is declared strictly via `targetAbi`.
 
 ## Core Architecture & Design Decisions
@@ -60,6 +60,7 @@ jellyfin-plugin-subloom/
 ├── AGENTS.md
 ├── flake.nix / flake.lock / .envrc
 ├── Directory.Build.props              # Single source of truth for JellyfinVersion & TFM
+├── Directory.Packages.props           # Central NuGet package version management
 ├── build.yaml                         # jprm packaging metadata
 ├── manifest.json                      # Jellyfin plugin repository manifest
 ├── Jellyfin.Plugin.SubLoom.sln
