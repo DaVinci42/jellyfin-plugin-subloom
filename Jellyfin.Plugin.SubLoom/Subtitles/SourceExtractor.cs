@@ -248,6 +248,7 @@ public sealed class SourceExtractor : ISourceExtractor
         string? detectedAudioLang = preferredSourceLanguage;
         if (string.IsNullOrWhiteSpace(detectedAudioLang))
         {
+            var audioLangs = new List<(string Lang, bool IsDefault)>();
             foreach (var stream in streams.EnumerateArray())
             {
                 if (stream.TryGetProperty("codec_type", out var codecType) &&
@@ -256,10 +257,20 @@ public sealed class SourceExtractor : ISourceExtractor
                     var audioLang = ReadLanguageTag(stream);
                     if (!string.IsNullOrWhiteSpace(audioLang))
                     {
-                        detectedAudioLang = audioLang;
-                        break;
+                        var isDefault = ReadDispositionFlag(stream, "default");
+                        audioLangs.Add((audioLang, isDefault));
                     }
                 }
+            }
+
+            if (audioLangs.Any(static a => LanguageNormalizer.AreSameFamily(a.Lang, "en")))
+            {
+                detectedAudioLang = "en";
+            }
+            else
+            {
+                detectedAudioLang = audioLangs.FirstOrDefault(static a => a.IsDefault).Lang
+                    ?? audioLangs.FirstOrDefault().Lang;
             }
         }
 
@@ -290,10 +301,17 @@ public sealed class SourceExtractor : ISourceExtractor
             }
 
             var normalized = LanguageNormalizer.Normalize(rawLang);
+            var isForced = ReadDispositionFlag(stream, "forced") ||
+                           (ReadTitleTag(stream)?.Contains("forced", StringComparison.OrdinalIgnoreCase) ?? false);
             var priority = ScoreLanguagePriority(
                 normalized.CanonicalCode,
                 detectedAudioLang,
                 isSrt: codecName.Equals("subrip", StringComparison.OrdinalIgnoreCase));
+
+            if (isForced)
+            {
+                priority -= 200;
+            }
 
             candidates.Add(new EmbeddedSubtitleStream(streamIndex, normalized.CanonicalCode, priority));
         }
@@ -314,6 +332,34 @@ public sealed class SourceExtractor : ISourceExtractor
         }
 
         return null;
+    }
+
+    private static string? ReadTitleTag(JsonElement stream)
+    {
+        if (!stream.TryGetProperty("tags", out var tags) || tags.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        if (tags.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String)
+        {
+            return title.GetString();
+        }
+
+        return null;
+    }
+
+    private static bool ReadDispositionFlag(JsonElement stream, string flagName)
+    {
+        if (!stream.TryGetProperty("disposition", out var disposition) || disposition.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        return disposition.TryGetProperty(flagName, out var flag) &&
+               flag.ValueKind == JsonValueKind.Number &&
+               flag.TryGetInt32(out var value) &&
+               value == 1;
     }
 
     private static int ScoreLanguagePriority(string candidateLang, string? preferredSourceLang, bool isSrt)
