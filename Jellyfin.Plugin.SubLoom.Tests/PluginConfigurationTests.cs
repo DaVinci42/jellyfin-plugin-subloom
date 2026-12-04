@@ -11,11 +11,11 @@ public sealed class PluginConfigurationTests
         var config = new PluginConfiguration();
 
         Assert.Equal(BilingualOrder.TargetTop, config.BilingualOrder);
+        Assert.Equal("zh-Hans", config.DefaultTargetLanguage);
+        Assert.True(config.EnableWebUiIntegration);
         Assert.Equal(3, config.MaxConcurrency);
         Assert.Equal(40, config.ChunkTargetLines);
         Assert.Equal(2.5, config.SilenceGapSeconds);
-        Assert.Equal(66, config.AssPrimaryFontSize);
-        Assert.Equal(42, config.AssSecondaryFontSize);
         Assert.Equal(config.MainModel, config.EffectiveFastModel);
     }
 

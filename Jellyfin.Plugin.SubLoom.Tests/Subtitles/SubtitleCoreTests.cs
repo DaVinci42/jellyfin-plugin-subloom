@@ -51,24 +51,6 @@ public sealed class SubtitleCoreTests
     }
 
     [Fact]
-    public void AssRenderer_ProducesDualStylesAndEscapesBraces()
-    {
-        var cues = new[]
-        {
-            new BilingualCue(1, TimeSpan.FromMilliseconds(1250), TimeSpan.FromMilliseconds(4890), "Wait {now}", "等等")
-        };
-
-        var rendered = AssRenderer.RenderBilingual(cues, new AssStyleOptions());
-
-        Assert.Contains("PlayResX: 1920", rendered, StringComparison.Ordinal);
-        Assert.Contains("PlayResY: 1080", rendered, StringComparison.Ordinal);
-        Assert.Contains("Style: Primary,Sans-Serif,66,&H00FFFFFF", rendered, StringComparison.Ordinal);
-        Assert.Contains("Style: Secondary,Sans-Serif,42,&H20DCDCDC", rendered, StringComparison.Ordinal);
-        Assert.Contains("Dialogue: 0,0:00:01.25,0:00:04.89,Secondary,,0,0,0,,Wait ｛now｝", rendered, StringComparison.Ordinal);
-        Assert.Contains("Dialogue: 1,0:00:01.25,0:00:04.89,Primary,,0,0,0,,等等", rendered, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void PostProcessor_StripsCjkTrailingPeriodAndDetectsUntranslated()
     {
         var zh = LanguageNormalizer.Normalize("zh-CN");

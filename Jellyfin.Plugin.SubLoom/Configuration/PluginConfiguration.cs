@@ -18,6 +18,10 @@ public sealed class PluginConfiguration : BasePluginConfiguration
 
     public string FastModel { get; set; } = string.Empty;
 
+    public string DefaultTargetLanguage { get; set; } = "zh-Hans";
+
+    public bool EnableWebUiIntegration { get; set; } = true;
+
     public int MaxConcurrency { get; set; } = 3;
 
     public int TimeoutSeconds { get; set; } = 120;
@@ -29,14 +33,6 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     public double SilenceGapSeconds { get; set; } = 2.5;
 
     public BilingualOrder BilingualOrder { get; set; } = BilingualOrder.TargetTop;
-
-    public string AssFontName { get; set; } = string.Empty;
-
-    public int AssPrimaryFontSize { get; set; } = 66;
-
-    public int AssSecondaryFontSize { get; set; } = 42;
-
-    public string AssSecondaryColor { get; set; } = "&H20DCDCDC";
 
     public string EffectiveFastModel =>
         string.IsNullOrWhiteSpace(FastModel) ? MainModel : FastModel.Trim();

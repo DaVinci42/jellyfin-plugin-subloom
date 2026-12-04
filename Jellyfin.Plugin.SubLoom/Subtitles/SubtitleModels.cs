@@ -1,11 +1,5 @@
 namespace Jellyfin.Plugin.SubLoom.Subtitles;
 
-public enum SubtitleOutputFormat
-{
-    Srt = 0,
-    Ass = 1
-}
-
 public sealed record SubtitleCue(
     int Index,
     TimeSpan Start,

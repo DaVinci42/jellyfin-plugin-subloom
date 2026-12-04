@@ -128,11 +128,7 @@ public sealed class TranslationPipeline
                         EnableRefinePass = configuration.EnableRefinePass,
                         ChunkTargetLines = configuration.ChunkTargetLines,
                         SilenceGapSeconds = configuration.SilenceGapSeconds,
-                        BilingualOrder = configuration.BilingualOrder,
-                        AssFontName = configuration.AssFontName,
-                        AssPrimaryFontSize = configuration.AssPrimaryFontSize,
-                        AssSecondaryFontSize = configuration.AssSecondaryFontSize,
-                        AssSecondaryColor = configuration.AssSecondaryColor
+                        BilingualOrder = configuration.BilingualOrder
                     };
 
                 using var mainClient = _chatClientFactory.CreateClient(effectiveConfig, LlmModelSlot.Main);
