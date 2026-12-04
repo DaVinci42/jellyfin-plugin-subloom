@@ -91,11 +91,11 @@ dotnet test
 
 ## Phased Implementation Plan
 
-Implement and verify one phase at a time to keep commits small, focused, and reviewable:
+All 6 core implementation phases are complete and verified locally (`dotnet build --configuration Release` + `dotnet test`, 33 passing tests). Next milestone: live integration testing against a Jellyfin 12.4 server.
 
-1. **Phase 1 - Project Skeleton & Version Anchoring**: `Directory.Build.props`, `build.yaml`, `.sln`, `Jellyfin.Plugin.SubLoom` minimal plugin entry + configuration model/page, `Jellyfin.Plugin.SubLoom.Tests`, verify `dotnet build` & `dotnet test`.
-2. **Phase 2 - Subtitle Core**: Language code normalization, SRT parser/renderer (clean bilingual, target-on-top), ASS renderer (1080p dual-style), CJK-aware post-processor, `ffmpeg` embedded + sidecar `SourceExtractor` with unit/fixture tests.
-3. **Phase 3 - SQLite Persistence & Cleanup**: WAL-mode schema (`series_glossaries`, `glossary_terms`, `translation_jobs`, `translation_cues`), checkpoint read/write, JSON/CSV import/export, cascade delete & orphan sweep logic with tests.
-4. **Phase 4 - LLM & Context Engine**: `Microsoft.Extensions.AI.OpenAI` client factory + multi-key rotation `DelegatingChatClient`, `GlossaryFilter` (per-chunk + Cast Block), `GlossaryExtractor`, `TermFixer`, tested via in-memory `FakeChatClient`.
-5. **Phase 5 - Rx.NET Translation Pipeline**: `SceneChunker` (silence gap + sliding window), reactive `TranslationPipeline` (`Merge(maxConcurrent)`, JSON validation, recursive batch-halving, checkpoint resume), `JobCoordinator` (`ReplaySubject` dedup/progress/cancel) with pipeline tests.
-6. **Phase 6 - Jellyfin Integration & Release Automation**: `SubLoomSubtitleProvider`, `MetadataCollector`, `ItemRemoved` listener + orphan `IScheduledTask`, REST API + settings UI, `manifest.json` & GitHub Actions (`jprm` release workflow).
+1. **Phase 1 - Project Skeleton & Version Anchoring** *(done)*: `Directory.Build.props`, `Directory.Packages.props`, `build.yaml`, `.sln`, `Jellyfin.Plugin.SubLoom` plugin entry + configuration model/page, `Jellyfin.Plugin.SubLoom.Tests`.
+2. **Phase 2 - Subtitle Core** *(done)*: `LanguageNormalizer`, `SrtParser`, `SrtRenderer` (clean bilingual, target-on-top), `AssRenderer` (1080p dual-style), `SubtitlePostProcessor`, `SourceExtractor` (sidecar-first + `ffmpeg` embedded soft subtitle) with unit and `ffmpeg` `.mkv` fixture tests.
+3. **Phase 3 - SQLite Persistence & Cleanup** *(done)*: WAL-mode `SubLoomStore` (`series_glossaries`, `glossary_terms`, `translation_jobs`, `translation_cues`), `GlossarySerializer` (JSON/CSV), cascade delete & `SweepOrphansAsync` with tests.
+4. **Phase 4 - LLM & Context Engine** *(done)*: `SubLoomChatClientFactory` (`Microsoft.Extensions.AI.OpenAI`), `RotatingKeyChatClient` (multi-key failover), `LlmJsonParser`, `GlossaryFilter` (per-chunk + fixed Cast Block), `GlossaryExtractor`, `TermFixer` with `FakeChatClient` tests.
+5. **Phase 5 - Rx.NET Translation Pipeline** *(done)*: `SceneChunker`, reactive `TranslationPipeline` (`Merge(maxConcurrent)`, recursive batch-halving, SQLite checkpoint resume, optional refine pass), `JobCoordinator` (`ReplaySubject` dedup/progress/cancel) with pipeline tests.
+6. **Phase 6 - Jellyfin Integration & Release Automation** *(done)*: `SubLoomSubtitleProvider`, `MetadataCollector`, `MediaLifecycleCleanupService` (`ItemRemoved`), `OrphanCleanupTask` (`IScheduledTask`), `SubLoomController` REST API, updated `configPage.html`, `manifest.json`, and `.github/workflows/{ci,release}.yml`.

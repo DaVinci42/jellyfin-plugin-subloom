@@ -20,5 +20,7 @@ artifacts:
   - "Microsoft.Extensions.AI.OpenAI.dll"
   - "OpenAI.dll"
   - "System.ClientModel.dll"
+  - "System.Memory.Data.dll"
+  - "System.Numerics.Tensors.dll"
 changelog: >
   Initial skeleton release targeting Jellyfin 12.4 (.NET 10).

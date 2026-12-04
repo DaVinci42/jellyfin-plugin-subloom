@@ -1,0 +1,194 @@
+using System.Net.Mime;
+using System.Text;
+using Jellyfin.Plugin.SubLoom.Configuration;
+using Jellyfin.Plugin.SubLoom.Context;
+using Jellyfin.Plugin.SubLoom.Llm;
+using Jellyfin.Plugin.SubLoom.Pipeline;
+using Jellyfin.Plugin.SubLoom.Storage;
+using Jellyfin.Plugin.SubLoom.Subtitles;
+using MediaBrowser.Controller.Library;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Jellyfin.Plugin.SubLoom.Api;
+
+public sealed record TermFixRequestDto(
+    string TargetLanguage,
+    TermFixMode Mode,
+    IReadOnlyList<TermFixRule> Rules);
+
+public sealed record GlossaryImportDto(
+    string? SeriesName,
+    string SourceLanguage,
+    string TargetLanguage,
+    string Format,
+    string Content);
+
+[ApiController]
+[Authorize(Policy = "RequiresElevation")]
+[Route("SubLoom")]
+public sealed class SubLoomController : ControllerBase
+{
+    private readonly ISubLoomStore _store;
+    private readonly JobCoordinator _jobCoordinator;
+    private readonly ISubLoomChatClientFactory _chatClientFactory;
+    private readonly TermFixer _termFixer;
+    private readonly ILibraryManager _libraryManager;
+
+    public SubLoomController(
+        ISubLoomStore store,
+        JobCoordinator jobCoordinator,
+        ISubLoomChatClientFactory chatClientFactory,
+        TermFixer termFixer,
+        ILibraryManager libraryManager)
+    {
+        _store = store;
+        _jobCoordinator = jobCoordinator;
+        _chatClientFactory = chatClientFactory;
+        _termFixer = termFixer;
+        _libraryManager = libraryManager;
+    }
+
+    [HttpGet("Tasks")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> GetTasks(CancellationToken cancellationToken)
+    {
+        var active = _jobCoordinator.ListActiveProgress();
+        var stored = await _store.ListJobsAsync(cancellationToken).ConfigureAwait(false);
+        return Ok(new { active, stored });
+    }
+
+    [HttpPost("Tasks/{itemId:guid}/Cancel")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult CancelTask([FromRoute] Guid itemId, [FromQuery] string lang)
+    {
+        var cancelled = _jobCoordinator.Cancel(itemId, lang);
+        return cancelled ? Ok(new { cancelled = true }) : NotFound();
+    }
+
+    [HttpGet("Glossaries")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<SeriesGlossary>>> ListGlossaries(CancellationToken cancellationToken)
+    {
+        var list = await _store.ListGlossariesAsync(cancellationToken).ConfigureAwait(false);
+        return Ok(list);
+    }
+
+    [HttpGet("Glossaries/{seriesId:guid}/Export")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> ExportGlossary(
+        [FromRoute] Guid seriesId,
+        [FromQuery] string sourceLang,
+        [FromQuery] string targetLang,
+        [FromQuery] string format = "json",
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedSource = LanguageNormalizer.Normalize(sourceLang).CanonicalCode;
+        var normalizedTarget = LanguageNormalizer.Normalize(targetLang).CanonicalCode;
+        var glossary = await _store.GetGlossaryAsync(seriesId, normalizedSource, normalizedTarget, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (glossary is null)
+        {
+            return NotFound();
+        }
+
+        if (string.Equals(format, "csv", StringComparison.OrdinalIgnoreCase))
+        {
+            var csv = GlossarySerializer.ExportCsv(glossary.Terms);
+            return File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", $"subloom-glossary-{seriesId:N}.csv");
+        }
+
+        var json = GlossarySerializer.ExportJson(glossary);
+        return File(Encoding.UTF8.GetBytes(json), MediaTypeNames.Application.Json, $"subloom-glossary-{seriesId:N}.json");
+    }
+
+    [HttpPost("Glossaries/{seriesId:guid}/Import")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> ImportGlossary(
+        [FromRoute] Guid seriesId,
+        [FromBody] GlossaryImportDto body,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(body.Content))
+        {
+            return BadRequest("Glossary content cannot be empty.");
+        }
+
+        var terms = string.Equals(body.Format, "csv", StringComparison.OrdinalIgnoreCase)
+            ? GlossarySerializer.ImportCsv(body.Content)
+            : GlossarySerializer.ImportJson(body.Content);
+
+        var normalizedSource = LanguageNormalizer.Normalize(body.SourceLanguage).CanonicalCode;
+        var normalizedTarget = LanguageNormalizer.Normalize(body.TargetLanguage).CanonicalCode;
+
+        await _store.ReplaceGlossaryTermsAsync(
+            seriesId,
+            normalizedSource,
+            normalizedTarget,
+            body.SeriesName,
+            terms,
+            cancellationToken).ConfigureAwait(false);
+
+        return Ok(new { imported = terms.Count });
+    }
+
+    [HttpPost("Glossaries/{seriesId:guid}/TermFix")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> RunTermFix(
+        [FromRoute] Guid seriesId,
+        [FromBody] TermFixRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var targetLang = LanguageNormalizer.Normalize(request.TargetLanguage);
+        var jobs = await _store.ListJobsBySeriesAsync(seriesId, targetLang.CanonicalCode, cancellationToken)
+            .ConfigureAwait(false);
+
+        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        using var fastClient = request.Mode == TermFixMode.Smart
+            ? _chatClientFactory.CreateClient(config, LlmModelSlot.Fast)
+            : null;
+
+        var reports = new List<object>(jobs.Count);
+        foreach (var job in jobs)
+        {
+            var cues = await _store.GetTranslatedCuesAsync(job.JobId, cancellationToken).ConfigureAwait(false);
+            if (cues.Count == 0)
+            {
+                continue;
+            }
+
+            var (updatedCues, report) = await _termFixer.ApplyAsync(
+                cues,
+                request.Rules,
+                request.Mode,
+                targetLang,
+                fastClient,
+                cancellationToken).ConfigureAwait(false);
+
+            if (report.FixedCount > 0)
+            {
+                await _store.SaveTranslatedCuesAsync(job.JobId, updatedCues, cancellationToken).ConfigureAwait(false);
+            }
+
+            reports.Add(new { job.ItemId, report.MatchedCount, report.FixedCount, report.NeedsReviewCount });
+        }
+
+        return Ok(new { jobsProcessed = jobs.Count, results = reports });
+    }
+
+    [HttpPost("Cleanup/Orphans")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<OrphanCleanupResult>> SweepOrphans(CancellationToken cancellationToken)
+    {
+        var result = await _store.SweepOrphansAsync(
+            id => _libraryManager.GetItemById(id) is not null,
+            cancellationToken).ConfigureAwait(false);
+
+        return Ok(result);
+    }
+}

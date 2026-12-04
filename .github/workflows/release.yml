@@ -1,0 +1,59 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Build and test
+        run: |
+          dotnet build --configuration Release
+          dotnet test --configuration Release --no-build
+
+      - name: Install jprm
+        run: pip install jprm
+
+      - name: Build plugin zip with jprm
+        id: package
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          FOUR_PART="${VERSION}.0"
+          sed -i "s/^version:.*/version: \"${FOUR_PART}\"/" build.yaml
+          mkdir -p artifacts
+          jprm --verbosity=debug plugin build . --output=artifacts --version="${FOUR_PART}"
+          ZIP_FILE=$(ls artifacts/*.zip | head -n 1)
+          echo "zip_file=${ZIP_FILE}" >> "$GITHUB_OUTPUT"
+          echo "version=${FOUR_PART}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.package.outputs.zip_file }}
+
+      - name: Update manifest.json
+        run: |
+          ZIP_NAME=$(basename "${{ steps.package.outputs.zip_file }}")
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${ZIP_NAME}"
+          jprm repo add --url="${DOWNLOAD_URL}" manifest.json "${{ steps.package.outputs.zip_file }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json build.yaml
+          git commit -m "chore: update manifest for ${GITHUB_REF_NAME}" || true
+          git push origin HEAD:main || git push origin HEAD:master

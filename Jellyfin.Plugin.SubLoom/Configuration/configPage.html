@@ -88,12 +88,38 @@
                         </button>
                     </div>
                 </form>
+
+                <div style="margin-top: 2em;">
+                    <h2 class="sectionTitle">Tasks &amp; Maintenance</h2>
+                    <div style="display:flex; gap:0.75em; margin-bottom:1em;">
+                        <button id="SubLoomRefreshStatus" is="emby-button" type="button" class="raised">
+                            <span>Refresh Tasks &amp; Glossaries</span>
+                        </button>
+                        <button id="SubLoomSweepOrphans" is="emby-button" type="button" class="raised">
+                            <span>Sweep Orphan Cache</span>
+                        </button>
+                    </div>
+                    <pre id="SubLoomStatusOutput" style="padding:1em; background:rgba(0,0,0,0.2); border-radius:4px; overflow:auto; max-height:280px;">Click "Refresh Tasks &amp; Glossaries" to inspect state.</pre>
+                </div>
             </div>
         </div>
         <script type="text/javascript">
             const SubLoomConfig = {
                 pluginUniqueId: 'c7a9d3b2-6e14-4f8a-9b52-1d8e3f4a6c90'
             };
+
+            async function refreshSubLoomStatus() {
+                const output = document.querySelector('#SubLoomStatusOutput');
+                try {
+                    const [tasks, glossaries] = await Promise.all([
+                        ApiClient.getJSON(ApiClient.getUrl('SubLoom/Tasks')),
+                        ApiClient.getJSON(ApiClient.getUrl('SubLoom/Glossaries'))
+                    ]);
+                    output.textContent = JSON.stringify({ tasks, glossariesCount: glossaries.length, glossaries }, null, 2);
+                } catch (err) {
+                    output.textContent = 'Failed to load SubLoom status: ' + err;
+                }
+            }
 
             document.querySelector('#SubLoomConfigPage').addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
@@ -135,6 +161,22 @@
                     });
                 });
                 return false;
+            });
+
+            document.querySelector('#SubLoomRefreshStatus').addEventListener('click', refreshSubLoomStatus);
+
+            document.querySelector('#SubLoomSweepOrphans').addEventListener('click', async function () {
+                const output = document.querySelector('#SubLoomStatusOutput');
+                try {
+                    const res = await ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('SubLoom/Cleanup/Orphans'),
+                        dataType: 'json'
+                    });
+                    output.textContent = 'Orphan cleanup completed: ' + JSON.stringify(res, null, 2);
+                } catch (err) {
+                    output.textContent = 'Orphan cleanup failed: ' + err;
+                }
             });
         </script>
     </div>
