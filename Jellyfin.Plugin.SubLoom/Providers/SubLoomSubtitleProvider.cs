@@ -1,14 +1,13 @@
+using System.Buffers.Text;
 using System.Text;
 using Jellyfin.Plugin.SubLoom.Configuration;
 using Jellyfin.Plugin.SubLoom.Context;
 using Jellyfin.Plugin.SubLoom.Pipeline;
 using Jellyfin.Plugin.SubLoom.Storage;
 using Jellyfin.Plugin.SubLoom.Subtitles;
-using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Subtitles;
-using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Providers;
 
 namespace Jellyfin.Plugin.SubLoom.Providers;
@@ -71,46 +70,42 @@ public sealed class SubLoomSubtitleProvider : ISubtitleProvider
             return Array.Empty<RemoteSubtitleInfo>();
         }
 
-        var activeProgress = _jobCoordinator.GetProgress(item.Id, targetLang.CanonicalCode);
-        var cachedJob = await _store.GetJobAsync(item.Id, targetLang.CanonicalCode, cancellationToken).ConfigureAwait(false);
+        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        var currentModel = config.MainModel.Trim();
+
+        var existingJobs = await _store.ListJobsByItemAsync(item.Id, targetLang.CanonicalCode, cancellationToken)
+            .ConfigureAwait(false);
+        var currentCached = existingJobs.FirstOrDefault(j =>
+            string.Equals(j.ModelName, currentModel, StringComparison.Ordinal));
+        var activeProgress = _jobCoordinator.GetProgress(item.Id, targetLang.CanonicalCode, currentModel);
 
         var statusText = activeProgress is not null
             ? $"{activeProgress.Stage} ({activeProgress.Percentage:F0}%)"
-            : cachedJob?.Status == TranslationJobStatus.Completed
-                ? "Ready (Cached)"
-                : "On-demand via LLM";
+            : currentCached?.Status == TranslationJobStatus.Completed
+                ? $"Ready (Cached: {currentModel})"
+                : $"On-demand via {currentModel}";
 
-        var srtId = EncodeSubtitleId(item.Id, targetLang.CanonicalCode, SubtitleOutputFormat.Srt);
-        var assId = EncodeSubtitleId(item.Id, targetLang.CanonicalCode, SubtitleOutputFormat.Ass);
+        var results = new List<RemoteSubtitleInfo>
+        {
+            BuildSubtitleInfo(item.Id, targetLang, request.Language, currentModel, SubtitleOutputFormat.Srt, statusText),
+            BuildSubtitleInfo(item.Id, targetLang, request.Language, currentModel, SubtitleOutputFormat.Ass, statusText)
+        };
 
-        return
-        [
-            new RemoteSubtitleInfo
-            {
-                Id = srtId,
-                Name = $"SubLoom Bilingual ({targetLang.DisplayName}) - SRT",
-                ProviderName = Name,
-                Format = "srt",
-                ThreeLetterISOLanguageName = request.Language,
-                Comment = $"Clean bilingual SRT (follows client style) | {statusText}",
-                IsHashMatch = true
-            },
-            new RemoteSubtitleInfo
-            {
-                Id = assId,
-                Name = $"SubLoom Bilingual ({targetLang.DisplayName}) - ASS",
-                ProviderName = Name,
-                Format = "ass",
-                ThreeLetterISOLanguageName = request.Language,
-                Comment = $"Styled 1080p bilingual ASS (shared cache) | {statusText}",
-                IsHashMatch = true
-            }
-        ];
+        foreach (var other in existingJobs.Where(j =>
+                     j.Status == TranslationJobStatus.Completed &&
+                     !string.Equals(j.ModelName, currentModel, StringComparison.Ordinal)))
+        {
+            var cachedStatus = $"Ready (Cached: {other.ModelName})";
+            results.Add(BuildSubtitleInfo(item.Id, targetLang, request.Language, other.ModelName, SubtitleOutputFormat.Srt, cachedStatus));
+            results.Add(BuildSubtitleInfo(item.Id, targetLang, request.Language, other.ModelName, SubtitleOutputFormat.Ass, cachedStatus));
+        }
+
+        return results;
     }
 
     public async Task<SubtitleResponse> GetSubtitles(string id, CancellationToken cancellationToken)
     {
-        if (!TryDecodeSubtitleId(id, out var itemId, out var targetLanguage, out var format))
+        if (!TryDecodeSubtitleId(id, out var itemId, out var targetLanguage, out var format, out var modelName))
         {
             throw new ArgumentException($"Invalid SubLoom subtitle id: '{id}'.", nameof(id));
         }
@@ -128,7 +123,8 @@ public sealed class SubLoomSubtitleProvider : ISubtitleProvider
         var request = new TranslationRequest(
             mediaContext,
             item.Path,
-            targetLanguage);
+            targetLanguage,
+            ModelOverride: modelName);
 
         var bilingualCues = await _jobCoordinator.RunAndWaitForCuesAsync(
             request,
@@ -160,21 +156,28 @@ public sealed class SubLoomSubtitleProvider : ISubtitleProvider
         };
     }
 
-    public static string EncodeSubtitleId(Guid itemId, string targetLanguage, SubtitleOutputFormat format)
+    public static string EncodeSubtitleId(
+        Guid itemId,
+        string targetLanguage,
+        SubtitleOutputFormat format,
+        string modelName)
     {
         var ext = format == SubtitleOutputFormat.Ass ? "ass" : "srt";
-        return $"{IdPrefix}:{itemId:N}:{targetLanguage}:{ext}";
+        var encodedModel = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(modelName.Trim()));
+        return $"{IdPrefix}:{itemId:N}:{targetLanguage}:{ext}:{encodedModel}";
     }
 
     public static bool TryDecodeSubtitleId(
         string id,
         out Guid itemId,
         out string targetLanguage,
-        out SubtitleOutputFormat format)
+        out SubtitleOutputFormat format,
+        out string modelName)
     {
         itemId = Guid.Empty;
         targetLanguage = string.Empty;
         format = SubtitleOutputFormat.Srt;
+        modelName = string.Empty;
 
         if (string.IsNullOrWhiteSpace(id))
         {
@@ -182,7 +185,7 @@ public sealed class SubLoomSubtitleProvider : ISubtitleProvider
         }
 
         var parts = id.Split(':', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 4 ||
+        if (parts.Length != 5 ||
             !string.Equals(parts[0], IdPrefix, StringComparison.OrdinalIgnoreCase) ||
             !Guid.TryParseExact(parts[1], "N", out itemId))
         {
@@ -193,15 +196,51 @@ public sealed class SubLoomSubtitleProvider : ISubtitleProvider
         if (string.Equals(parts[3], "ass", StringComparison.OrdinalIgnoreCase))
         {
             format = SubtitleOutputFormat.Ass;
-            return true;
         }
-
-        if (string.Equals(parts[3], "srt", StringComparison.OrdinalIgnoreCase))
+        else if (string.Equals(parts[3], "srt", StringComparison.OrdinalIgnoreCase))
         {
             format = SubtitleOutputFormat.Srt;
-            return true;
+        }
+        else
+        {
+            return false;
         }
 
-        return false;
+        try
+        {
+            var decodedBytes = Base64Url.DecodeFromChars(parts[4]);
+            modelName = Encoding.UTF8.GetString(decodedBytes);
+            return !string.IsNullOrWhiteSpace(modelName);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private RemoteSubtitleInfo BuildSubtitleInfo(
+        Guid itemId,
+        NormalizedLanguage targetLang,
+        string? requestLanguage,
+        string modelName,
+        SubtitleOutputFormat format,
+        string statusText)
+    {
+        var formatUpper = format == SubtitleOutputFormat.Ass ? "ASS" : "SRT";
+        var formatLower = format == SubtitleOutputFormat.Ass ? "ass" : "srt";
+        var styleNote = format == SubtitleOutputFormat.Ass
+            ? "Styled 1080p bilingual ASS (shared cache)"
+            : "Clean bilingual SRT (follows client style)";
+
+        return new RemoteSubtitleInfo
+        {
+            Id = EncodeSubtitleId(itemId, targetLang.CanonicalCode, format, modelName),
+            Name = $"SubLoom Bilingual ({targetLang.DisplayName}) [{modelName}] - {formatUpper}",
+            ProviderName = Name,
+            Format = formatLower,
+            ThreeLetterISOLanguageName = requestLanguage,
+            Comment = $"{styleNote} | {statusText}",
+            IsHashMatch = true
+        };
     }
 }

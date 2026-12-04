@@ -66,7 +66,7 @@ public sealed class SubLoomStoreTests : IDisposable
         var itemId = Guid.NewGuid();
         var seriesId = Guid.NewGuid();
 
-        var job = await _store.CreateOrResetJobAsync(itemId, seriesId, "en", "zh-Hans", "hash-v1");
+        var job = await _store.CreateOrResetJobAsync(itemId, seriesId, "en", "zh-Hans", "gpt-4o-mini", "hash-v1");
         await _store.SaveTranslatedCuesAsync(
             job.JobId,
             [
@@ -74,13 +74,34 @@ public sealed class SubLoomStoreTests : IDisposable
                 new BilingualCue(2, TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(6), "World", "世界")
             ]);
 
-        var resumed = await _store.CreateOrResetJobAsync(itemId, seriesId, "en", "zh-Hans", "hash-v1");
+        var resumed = await _store.CreateOrResetJobAsync(itemId, seriesId, "en", "zh-Hans", "gpt-4o-mini", "hash-v1");
         var resumedCues = await _store.GetTranslatedCuesAsync(resumed.JobId);
         Assert.Equal(2, resumedCues.Count);
 
-        var reset = await _store.CreateOrResetJobAsync(itemId, seriesId, "en", "zh-Hans", "hash-v2");
+        var reset = await _store.CreateOrResetJobAsync(itemId, seriesId, "en", "zh-Hans", "gpt-4o-mini", "hash-v2");
         var resetCues = await _store.GetTranslatedCuesAsync(reset.JobId);
         Assert.Empty(resetCues);
+    }
+
+    [Fact]
+    public async Task Jobs_SeparateCacheByModelNameAndSupportTargetedDeletion()
+    {
+        var itemId = Guid.NewGuid();
+        var seriesId = Guid.NewGuid();
+
+        var jobA = await _store.CreateOrResetJobAsync(itemId, seriesId, "en", "zh-Hans", "gpt-4o-mini", "hash-1");
+        await _store.SaveTranslatedCuesAsync(jobA.JobId, [new BilingualCue(1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "Hi", "模型A")]);
+
+        var jobB = await _store.CreateOrResetJobAsync(itemId, seriesId, "en", "zh-Hans", "qwen3:14b", "hash-1");
+        await _store.SaveTranslatedCuesAsync(jobB.JobId, [new BilingualCue(1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "Hi", "模型B")]);
+
+        var allForItem = await _store.ListJobsByItemAsync(itemId, "zh-Hans");
+        Assert.Equal(2, allForItem.Count);
+
+        var deleted = await _store.DeleteJobsAsync(itemId, "zh-Hans", "gpt-4o-mini");
+        Assert.Equal(1, deleted);
+        Assert.Null(await _store.GetJobAsync(itemId, "zh-Hans", "gpt-4o-mini"));
+        Assert.NotNull(await _store.GetJobAsync(itemId, "zh-Hans", "qwen3:14b"));
     }
 
     [Fact]
@@ -94,23 +115,23 @@ public sealed class SubLoomStoreTests : IDisposable
         await _store.UpsertGlossaryTermsAsync(aliveSeries, "en", "zh-Hans", "Alive", [new GlossaryTerm("A", "甲")]);
         await _store.UpsertGlossaryTermsAsync(deadSeries, "en", "zh-Hans", "Dead", [new GlossaryTerm("B", "乙")]);
 
-        var aliveJob = await _store.CreateOrResetJobAsync(aliveEpisode, aliveSeries, "en", "zh-Hans", "h1");
+        var aliveJob = await _store.CreateOrResetJobAsync(aliveEpisode, aliveSeries, "en", "zh-Hans", "gpt-4o-mini", "h1");
         await _store.SaveTranslatedCuesAsync(aliveJob.JobId, [new BilingualCue(1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "Hi", "嗨")]);
 
-        var deadJob = await _store.CreateOrResetJobAsync(deadEpisode, deadSeries, "en", "zh-Hans", "h2");
+        var deadJob = await _store.CreateOrResetJobAsync(deadEpisode, deadSeries, "en", "zh-Hans", "gpt-4o-mini", "h2");
         await _store.SaveTranslatedCuesAsync(deadJob.JobId, [new BilingualCue(1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "Bye", "再见")]);
 
         var sweep = await _store.SweepOrphansAsync(id => id == aliveSeries || id == aliveEpisode);
         Assert.Equal(1, sweep.RemovedJobs);
         Assert.Equal(1, sweep.RemovedGlossaries);
 
-        Assert.Null(await _store.GetJobAsync(deadEpisode, "zh-Hans"));
+        Assert.Null(await _store.GetJobAsync(deadEpisode, "zh-Hans", "gpt-4o-mini"));
         Assert.Null(await _store.GetGlossaryAsync(deadSeries, "en", "zh-Hans"));
-        Assert.NotNull(await _store.GetJobAsync(aliveEpisode, "zh-Hans"));
+        Assert.NotNull(await _store.GetJobAsync(aliveEpisode, "zh-Hans", "gpt-4o-mini"));
 
         var removedByItem = await _store.DeleteByItemIdAsync(aliveEpisode);
         Assert.Equal(1, removedByItem);
-        Assert.Null(await _store.GetJobAsync(aliveEpisode, "zh-Hans"));
+        Assert.Null(await _store.GetJobAsync(aliveEpisode, "zh-Hans", "gpt-4o-mini"));
 
         var removedBySeries = await _store.DeleteBySeriesIdAsync(aliveSeries);
         Assert.Equal(1, removedBySeries.RemovedGlossaries);

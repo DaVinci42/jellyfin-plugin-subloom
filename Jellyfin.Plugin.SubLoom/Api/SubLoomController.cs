@@ -62,10 +62,32 @@ public sealed class SubLoomController : ControllerBase
     [HttpPost("Tasks/{itemId:guid}/Cancel")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult CancelTask([FromRoute] Guid itemId, [FromQuery] string lang)
+    public ActionResult CancelTask(
+        [FromRoute] Guid itemId,
+        [FromQuery] string? lang = null,
+        [FromQuery] string? model = null)
     {
-        var cancelled = _jobCoordinator.Cancel(itemId, lang);
-        return cancelled ? Ok(new { cancelled = true }) : NotFound();
+        var cancelledCount = _jobCoordinator.CancelMatching(itemId, lang, model);
+        return cancelledCount > 0 ? Ok(new { cancelled = cancelledCount }) : NotFound();
+    }
+
+    [HttpDelete("Tasks/{itemId:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> DeleteTaskCache(
+        [FromRoute] Guid itemId,
+        [FromQuery] string? lang = null,
+        [FromQuery] string? model = null,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedLang = string.IsNullOrWhiteSpace(lang)
+            ? null
+            : LanguageNormalizer.Normalize(lang).CanonicalCode;
+
+        var cancelled = _jobCoordinator.CancelMatching(itemId, normalizedLang, model);
+        var deleted = await _store.DeleteJobsAsync(itemId, normalizedLang, model, cancellationToken)
+            .ConfigureAwait(false);
+
+        return Ok(new { cancelled, deleted });
     }
 
     [HttpGet("Glossaries")]

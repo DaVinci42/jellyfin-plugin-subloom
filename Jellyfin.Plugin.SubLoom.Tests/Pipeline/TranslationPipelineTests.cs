@@ -109,6 +109,17 @@ public sealed class TranslationPipelineTests : IDisposable
 
         Assert.Equal(4, cachedResult.Count);
         Assert.Equal(callsBeforeCacheHit, translationCalls);
+
+        var newModelConfig = new PluginConfiguration
+        {
+            MainModel = "qwen3:14b",
+            ChunkTargetLines = 10,
+            MaxConcurrency = 2
+        };
+        var newModelResult = await coordinator.RunAndWaitForCuesAsync(request, newModelConfig);
+
+        Assert.Equal(4, newModelResult.Count);
+        Assert.True(translationCalls > callsBeforeCacheHit);
     }
 
     [Fact]

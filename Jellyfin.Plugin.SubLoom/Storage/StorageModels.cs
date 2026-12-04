@@ -29,6 +29,7 @@ public sealed record TranslationJobRecord(
     Guid SeriesId,
     string SourceLanguage,
     string TargetLanguage,
+    string ModelName,
     string SourceHash,
     TranslationJobStatus Status,
     string? ErrorMessage,

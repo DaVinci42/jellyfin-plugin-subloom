@@ -36,6 +36,9 @@ public sealed class TranslationPipeline
         return Observable.Create<JobProgress>(async (observer, ct) =>
         {
             var targetLang = LanguageNormalizer.Normalize(request.TargetLanguage);
+            var modelName = string.IsNullOrWhiteSpace(request.ModelOverride)
+                ? configuration.MainModel.Trim()
+                : request.ModelOverride.Trim();
             long? activeJobId = null;
 
             try
@@ -43,6 +46,7 @@ public sealed class TranslationPipeline
                 observer.OnNext(new JobProgress(
                     request.MediaContext.ItemId,
                     targetLang.CanonicalCode,
+                    modelName,
                     JobStage.ExtractingSource,
                     0,
                     0,
@@ -65,6 +69,7 @@ public sealed class TranslationPipeline
                 var existingJob = await _store.GetJobAsync(
                     request.MediaContext.ItemId,
                     targetLang.CanonicalCode,
+                    modelName,
                     ct).ConfigureAwait(false);
 
                 if (!request.ForceRestart &&
@@ -77,6 +82,7 @@ public sealed class TranslationPipeline
                         observer.OnNext(new JobProgress(
                             request.MediaContext.ItemId,
                             targetLang.CanonicalCode,
+                            modelName,
                             JobStage.Completed,
                             totalCues,
                             totalCues,
@@ -91,6 +97,7 @@ public sealed class TranslationPipeline
                     request.MediaContext.SeriesId,
                     sourceLang.CanonicalCode,
                     targetLang.CanonicalCode,
+                    modelName,
                     extracted.ContentHash,
                     request.ForceRestart,
                     ct).ConfigureAwait(false);
@@ -102,13 +109,34 @@ public sealed class TranslationPipeline
                 observer.OnNext(new JobProgress(
                     request.MediaContext.ItemId,
                     targetLang.CanonicalCode,
+                    modelName,
                     JobStage.BuildingGlossary,
                     completedByIndex.Count,
                     totalCues,
                     "Preparing series glossary and cast context"));
 
-                using var mainClient = _chatClientFactory.CreateClient(configuration, LlmModelSlot.Main);
-                using var fastClient = _chatClientFactory.CreateClient(configuration, LlmModelSlot.Fast);
+                var effectiveConfig = string.Equals(modelName, configuration.MainModel.Trim(), StringComparison.Ordinal)
+                    ? configuration
+                    : new PluginConfiguration
+                    {
+                        BaseUrl = configuration.BaseUrl,
+                        ApiKeys = configuration.ApiKeys,
+                        MainModel = modelName,
+                        FastModel = configuration.FastModel,
+                        MaxConcurrency = configuration.MaxConcurrency,
+                        TimeoutSeconds = configuration.TimeoutSeconds,
+                        EnableRefinePass = configuration.EnableRefinePass,
+                        ChunkTargetLines = configuration.ChunkTargetLines,
+                        SilenceGapSeconds = configuration.SilenceGapSeconds,
+                        BilingualOrder = configuration.BilingualOrder,
+                        AssFontName = configuration.AssFontName,
+                        AssPrimaryFontSize = configuration.AssPrimaryFontSize,
+                        AssSecondaryFontSize = configuration.AssSecondaryFontSize,
+                        AssSecondaryColor = configuration.AssSecondaryColor
+                    };
+
+                using var mainClient = _chatClientFactory.CreateClient(effectiveConfig, LlmModelSlot.Main);
+                using var fastClient = _chatClientFactory.CreateClient(effectiveConfig, LlmModelSlot.Fast);
 
                 var seriesGlossary = await _store.GetGlossaryAsync(
                     request.MediaContext.SeriesId,
@@ -175,6 +203,7 @@ public sealed class TranslationPipeline
                 observer.OnNext(new JobProgress(
                     request.MediaContext.ItemId,
                     targetLang.CanonicalCode,
+                    modelName,
                     JobStage.Translating,
                     completedCount,
                     totalCues,
@@ -204,6 +233,7 @@ public sealed class TranslationPipeline
                             observer.OnNext(new JobProgress(
                                 request.MediaContext.ItemId,
                                 targetLang.CanonicalCode,
+                                modelName,
                                 JobStage.Translating,
                                 Math.Min(nowDone, totalCues),
                                 totalCues,
@@ -244,6 +274,7 @@ public sealed class TranslationPipeline
                     observer.OnNext(new JobProgress(
                         request.MediaContext.ItemId,
                         targetLang.CanonicalCode,
+                        modelName,
                         JobStage.Refining,
                         0,
                         totalCues,
@@ -260,6 +291,7 @@ public sealed class TranslationPipeline
                         refinedCount => observer.OnNext(new JobProgress(
                             request.MediaContext.ItemId,
                             targetLang.CanonicalCode,
+                            modelName,
                             JobStage.Refining,
                             Math.Min(refinedCount, totalCues),
                             totalCues,
@@ -271,6 +303,7 @@ public sealed class TranslationPipeline
                 observer.OnNext(new JobProgress(
                     request.MediaContext.ItemId,
                     targetLang.CanonicalCode,
+                    modelName,
                     JobStage.Completed,
                     totalCues,
                     totalCues,
@@ -287,6 +320,7 @@ public sealed class TranslationPipeline
                 observer.OnNext(new JobProgress(
                     request.MediaContext.ItemId,
                     targetLang.CanonicalCode,
+                    modelName,
                     JobStage.Cancelled,
                     0,
                     0,
@@ -303,6 +337,7 @@ public sealed class TranslationPipeline
                 observer.OnNext(new JobProgress(
                     request.MediaContext.ItemId,
                     targetLang.CanonicalCode,
+                    modelName,
                     JobStage.Failed,
                     0,
                     0,

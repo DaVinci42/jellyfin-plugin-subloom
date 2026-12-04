@@ -48,7 +48,7 @@ Both entries appear in Jellyfin's subtitle search and render from the same cache
 ### 5. Persistence & Lifecycle Cleanup
 - **SQLite (`Microsoft.Data.Sqlite`, WAL mode)** stores:
   - `series_glossaries` / `glossary_terms` (with JSON/CSV import & export fallback)
-  - `translation_jobs` / `translation_cues` (per-batch checkpoints + rendered source of truth)
+  - `translation_jobs` / `translation_cues` keyed by `(item_id, target_lang, model_name)` so switching models creates a new translation without overwriting previous model caches, and individual caches can be deleted via `DELETE /SubLoom/Tasks/{itemId}?lang=...&model=...`
 - **Automatic cleanup**:
   - Real-time: subscribe to `ILibraryManager.ItemRemoved` to cascade-delete episode jobs or series/movie glossaries and jobs.
   - Fallback: low-frequency `IScheduledTask` orphan sweeper checks stored IDs against `ILibraryManager.GetItemById` and runs `PRAGMA incremental_vacuum`.

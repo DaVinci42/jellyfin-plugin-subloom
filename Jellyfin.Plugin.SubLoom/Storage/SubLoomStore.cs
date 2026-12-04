@@ -36,9 +36,15 @@ public interface ISubLoomStore
     Task<TranslationJobRecord?> GetJobAsync(
         Guid itemId,
         string targetLanguage,
+        string modelName,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<TranslationJobRecord>> ListJobsAsync(CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<TranslationJobRecord>> ListJobsByItemAsync(
+        Guid itemId,
+        string? targetLanguage = null,
+        CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<TranslationJobRecord>> ListJobsBySeriesAsync(
         Guid seriesId,
@@ -50,6 +56,7 @@ public interface ISubLoomStore
         Guid seriesId,
         string sourceLanguage,
         string targetLanguage,
+        string modelName,
         string sourceHash,
         bool forceReset = false,
         CancellationToken cancellationToken = default);
@@ -67,6 +74,12 @@ public interface ISubLoomStore
 
     Task<IReadOnlyList<BilingualCue>> GetTranslatedCuesAsync(
         long jobId,
+        CancellationToken cancellationToken = default);
+
+    Task<int> DeleteJobsAsync(
+        Guid itemId,
+        string? targetLanguage = null,
+        string? modelName = null,
         CancellationToken cancellationToken = default);
 
     Task<int> DeleteByItemIdAsync(Guid itemId, CancellationToken cancellationToken = default);
@@ -150,11 +163,12 @@ public sealed class SubLoomStore : ISubLoomStore
                     series_id TEXT NOT NULL,
                     source_lang TEXT NOT NULL,
                     target_lang TEXT NOT NULL,
+                    model_name TEXT NOT NULL DEFAULT '',
                     source_hash TEXT NOT NULL,
                     status TEXT NOT NULL,
                     error_message TEXT,
                     updated_at TEXT NOT NULL,
-                    UNIQUE(item_id, target_lang)
+                    UNIQUE(item_id, target_lang, model_name)
                 );
 
                 CREATE TABLE IF NOT EXISTS translation_cues (
@@ -378,18 +392,20 @@ public sealed class SubLoomStore : ISubLoomStore
     public async Task<TranslationJobRecord?> GetJobAsync(
         Guid itemId,
         string targetLanguage,
+        string modelName,
         CancellationToken cancellationToken = default)
     {
         await InitializeAsync(cancellationToken).ConfigureAwait(false);
         await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, item_id, series_id, source_lang, target_lang, source_hash, status, error_message, updated_at
+            SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
             FROM translation_jobs
-            WHERE item_id = $itemId AND target_lang = $targetLang;
+            WHERE item_id = $itemId AND target_lang = $targetLang AND model_name = $modelName;
             """;
         cmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
         cmd.Parameters.AddWithValue("$targetLang", targetLanguage);
+        cmd.Parameters.AddWithValue("$modelName", modelName.Trim());
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
@@ -403,10 +419,50 @@ public sealed class SubLoomStore : ISubLoomStore
         await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, item_id, series_id, source_lang, target_lang, source_hash, status, error_message, updated_at
+            SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
             FROM translation_jobs
             ORDER BY updated_at DESC;
             """;
+
+        var list = new List<TranslationJobRecord>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            list.Add(ReadJobRecord(reader));
+        }
+
+        return list;
+    }
+
+    public async Task<IReadOnlyList<TranslationJobRecord>> ListJobsByItemAsync(
+        Guid itemId,
+        string? targetLanguage = null,
+        CancellationToken cancellationToken = default)
+    {
+        await InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        if (string.IsNullOrWhiteSpace(targetLanguage))
+        {
+            cmd.CommandText = """
+                SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
+                FROM translation_jobs
+                WHERE item_id = $itemId
+                ORDER BY updated_at DESC;
+                """;
+        }
+        else
+        {
+            cmd.CommandText = """
+                SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
+                FROM translation_jobs
+                WHERE item_id = $itemId AND target_lang = $targetLang
+                ORDER BY updated_at DESC;
+                """;
+            cmd.Parameters.AddWithValue("$targetLang", targetLanguage);
+        }
+
+        cmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
 
         var list = new List<TranslationJobRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -427,7 +483,7 @@ public sealed class SubLoomStore : ISubLoomStore
         await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, item_id, series_id, source_lang, target_lang, source_hash, status, error_message, updated_at
+            SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
             FROM translation_jobs
             WHERE series_id = $seriesId AND target_lang = $targetLang
             ORDER BY updated_at DESC;
@@ -450,6 +506,7 @@ public sealed class SubLoomStore : ISubLoomStore
         Guid seriesId,
         string sourceLanguage,
         string targetLanguage,
+        string modelName,
         string sourceHash,
         bool forceReset = false,
         CancellationToken cancellationToken = default)
@@ -458,6 +515,7 @@ public sealed class SubLoomStore : ISubLoomStore
         await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
+        var normalizedModel = modelName.Trim();
         var now = DateTimeOffset.UtcNow;
         var nowText = now.ToString("O", CultureInfo.InvariantCulture);
 
@@ -470,10 +528,11 @@ public sealed class SubLoomStore : ISubLoomStore
             selectCmd.CommandText = """
                 SELECT id, source_hash
                 FROM translation_jobs
-                WHERE item_id = $itemId AND target_lang = $targetLang;
+                WHERE item_id = $itemId AND target_lang = $targetLang AND model_name = $modelName;
                 """;
             selectCmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
             selectCmd.Parameters.AddWithValue("$targetLang", targetLanguage);
+            selectCmd.Parameters.AddWithValue("$modelName", normalizedModel);
 
             await using var reader = await selectCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -522,14 +581,15 @@ public sealed class SubLoomStore : ISubLoomStore
             await using var insertCmd = conn.CreateCommand();
             insertCmd.Transaction = tx;
             insertCmd.CommandText = """
-                INSERT INTO translation_jobs (item_id, series_id, source_lang, target_lang, source_hash, status, error_message, updated_at)
-                VALUES ($itemId, $seriesId, $sourceLang, $targetLang, $sourceHash, $status, NULL, $updatedAt);
+                INSERT INTO translation_jobs (item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at)
+                VALUES ($itemId, $seriesId, $sourceLang, $targetLang, $modelName, $sourceHash, $status, NULL, $updatedAt);
                 SELECT last_insert_rowid();
                 """;
             insertCmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
             insertCmd.Parameters.AddWithValue("$seriesId", seriesId.ToString("D"));
             insertCmd.Parameters.AddWithValue("$sourceLang", sourceLanguage);
             insertCmd.Parameters.AddWithValue("$targetLang", targetLanguage);
+            insertCmd.Parameters.AddWithValue("$modelName", normalizedModel);
             insertCmd.Parameters.AddWithValue("$sourceHash", sourceHash);
             insertCmd.Parameters.AddWithValue("$status", TranslationJobStatus.Running.ToString());
             insertCmd.Parameters.AddWithValue("$updatedAt", nowText);
@@ -544,6 +604,7 @@ public sealed class SubLoomStore : ISubLoomStore
             seriesId,
             sourceLanguage,
             targetLanguage,
+            normalizedModel,
             sourceHash,
             TranslationJobStatus.Running,
             null,
@@ -637,15 +698,37 @@ public sealed class SubLoomStore : ISubLoomStore
         return cues;
     }
 
-    public async Task<int> DeleteByItemIdAsync(Guid itemId, CancellationToken cancellationToken = default)
+    public async Task<int> DeleteJobsAsync(
+        Guid itemId,
+        string? targetLanguage = null,
+        string? modelName = null,
+        CancellationToken cancellationToken = default)
     {
         await InitializeAsync(cancellationToken).ConfigureAwait(false);
         await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "DELETE FROM translation_jobs WHERE item_id = $itemId;";
+
+        var clauses = new List<string> { "item_id = $itemId" };
         cmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
+
+        if (!string.IsNullOrWhiteSpace(targetLanguage))
+        {
+            clauses.Add("target_lang = $targetLang");
+            cmd.Parameters.AddWithValue("$targetLang", targetLanguage.Trim());
+        }
+
+        if (!string.IsNullOrWhiteSpace(modelName))
+        {
+            clauses.Add("model_name = $modelName");
+            cmd.Parameters.AddWithValue("$modelName", modelName.Trim());
+        }
+
+        cmd.CommandText = $"DELETE FROM translation_jobs WHERE {string.Join(" AND ", clauses)};";
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    public Task<int> DeleteByItemIdAsync(Guid itemId, CancellationToken cancellationToken = default) =>
+        DeleteJobsAsync(itemId, null, null, cancellationToken);
 
     public async Task<OrphanCleanupResult> DeleteBySeriesIdAsync(Guid seriesId, CancellationToken cancellationToken = default)
     {
@@ -838,8 +921,9 @@ public sealed class SubLoomStore : ISubLoomStore
             reader.GetString(3),
             reader.GetString(4),
             reader.GetString(5),
-            Enum.Parse<TranslationJobStatus>(reader.GetString(6), ignoreCase: true),
-            reader.IsDBNull(7) ? null : reader.GetString(7),
-            DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture));
+            reader.GetString(6),
+            Enum.Parse<TranslationJobStatus>(reader.GetString(7), ignoreCase: true),
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            DateTimeOffset.Parse(reader.GetString(9), CultureInfo.InvariantCulture));
     }
 }

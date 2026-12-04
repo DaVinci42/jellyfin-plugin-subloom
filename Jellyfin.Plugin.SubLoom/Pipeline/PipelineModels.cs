@@ -18,6 +18,7 @@ public enum JobStage
 public sealed record JobProgress(
     Guid ItemId,
     string TargetLanguage,
+    string ModelName,
     JobStage Stage,
     int CompletedCues,
     int TotalCues,
@@ -31,6 +32,7 @@ public sealed record TranslationRequest(
     string MediaPath,
     string TargetLanguage,
     string? PreferredSourceLanguage = null,
+    string? ModelOverride = null,
     bool ForceRestart = false);
 
 public sealed record SubtitleChunk(
@@ -39,4 +41,4 @@ public sealed record SubtitleChunk(
     IReadOnlyList<SubtitleCue> PreviousContext,
     IReadOnlyList<SubtitleCue> NextPreview);
 
-public sealed record JobKey(Guid ItemId, string TargetLanguage);
+public sealed record JobKey(Guid ItemId, string TargetLanguage, string ModelName);
