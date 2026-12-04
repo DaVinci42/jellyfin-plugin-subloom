@@ -93,30 +93,47 @@
         const style = document.createElement('style');
         style.id = STYLE_ID;
         style.textContent = `
-            #${CONTAINER_ID}.subloom-track-row {
+            #${CONTAINER_ID} {
+                margin: 2em 1.5em 1.5em 0;
+                padding: 0.9em 1.2em;
+                max-width: 720px;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 4px;
+                background: rgba(255, 255, 255, 0.025);
                 display: flex;
+                flex-wrap: wrap;
                 align-items: center;
+                justify-content: space-between;
+                gap: 0.75em 1.25em;
+                font-size: 0.92em;
             }
-            #${CONTAINER_ID}.subloom-section-row {
-                display: flex;
+            #${CONTAINER_ID} .subloom-left {
+                display: inline-flex;
+                flex-wrap: wrap;
                 align-items: center;
-                gap: 0.6em;
-                margin: 0.7em 0 0.2em;
-                font-size: 92%;
+                gap: 0.55em;
+            }
+            #${CONTAINER_ID} .subloom-brand {
+                font-weight: 500;
+                letter-spacing: 0.02em;
+                color: rgba(255, 255, 255, 0.92);
+            }
+            #${CONTAINER_ID} .subloom-model {
+                color: rgba(255, 255, 255, 0.45);
+                font-size: 0.9em;
             }
             #${CONTAINER_ID} .subloom-inline {
                 display: inline-flex;
                 flex-wrap: wrap;
                 align-items: center;
-                gap: 0.45em;
-                min-height: 2em;
+                gap: 0.5em;
                 line-height: 1.4;
             }
             #${CONTAINER_ID} .subloom-status-text {
                 color: rgba(255, 255, 255, 0.72);
             }
             #${CONTAINER_ID} .subloom-sep {
-                color: rgba(255, 255, 255, 0.28);
+                color: rgba(255, 255, 255, 0.25);
                 user-select: none;
             }
             #${CONTAINER_ID} .subloom-link {
@@ -281,7 +298,7 @@
         return span;
     }
 
-    function renderActions(container, itemId, itemType, status) {
+    function renderActions(container, modelEl, itemId, itemType, status) {
         const t = getStrings();
         container.innerHTML = '';
 
@@ -293,8 +310,15 @@
                 : t.scopeItem;
 
         if (!status) {
+            if (modelEl) {
+                modelEl.textContent = '';
+            }
             container.appendChild(makeStatusSpan(t.unavailable));
             return;
+        }
+
+        if (modelEl) {
+            modelEl.textContent = status.ModelName ? status.ModelName : '';
         }
 
         const total = status.TotalItems || 1;
@@ -308,7 +332,7 @@
             renderTransient(container, t.starting);
             try {
                 await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Generate`);
-                await pollStatus(itemId, itemType, container, true);
+                await pollStatus(itemId, itemType, container, modelEl, true);
             } catch (err) {
                 renderTransient(container, t.startFailed);
             }
@@ -321,7 +345,7 @@
             renderTransient(container, t.refreshing);
             try {
                 await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Refresh`);
-                await pollStatus(itemId, itemType, container, true);
+                await pollStatus(itemId, itemType, container, modelEl, true);
             } catch (err) {
                 renderTransient(container, t.refreshFailed);
             }
@@ -335,7 +359,7 @@
             try {
                 await apiRequest('DELETE', `SubLoom/Items/${encodeURIComponent(itemId)}`);
                 stopPolling();
-                await pollStatus(itemId, itemType, container, false);
+                await pollStatus(itemId, itemType, container, modelEl, false);
                 if (!isBatch) {
                     await reloadSubtitleDropdown(itemId);
                 }
@@ -382,10 +406,10 @@
         container.appendChild(makeStatusSpan(text));
     }
 
-    async function pollStatus(itemId, itemType, container, wasBusy) {
+    async function pollStatus(itemId, itemType, container, modelEl, wasBusy) {
         try {
             const status = await apiRequest('GET', `SubLoom/Items/${encodeURIComponent(itemId)}/Status`);
-            renderActions(container, itemId, itemType, status);
+            renderActions(container, modelEl, itemId, itemType, status);
             const busy = !!(status && status.ActiveItems > 0);
 
             if (busy && pollTimer === null) {
@@ -394,7 +418,7 @@
                         stopPolling();
                         return;
                     }
-                    pollStatus(itemId, itemType, container, true);
+                    pollStatus(itemId, itemType, container, modelEl, true);
                 }, 3000);
             } else if (!busy) {
                 stopPolling();
@@ -403,7 +427,7 @@
                 }
             }
         } catch (err) {
-            renderActions(container, itemId, itemType, null);
+            renderActions(container, modelEl, itemId, itemType, null);
             stopPolling();
         }
     }
@@ -450,13 +474,11 @@
             }
 
             const activePage = getActivePageRoot();
-            const trackForm = (item.Type === 'Episode' || item.Type === 'Movie')
-                ? activePage.querySelector('form.trackSelections')
-                : null;
-            const detailSectionContent = activePage.querySelector('.detailSectionContent');
-            const detailButtons = activePage.querySelector('.mainDetailButtons');
+            const mountTarget = activePage.querySelector('.detailPageSecondaryContainer')
+                || activePage.querySelector('.detailPagePrimaryContent')
+                || activePage.querySelector('.detailSectionContent');
 
-            if (!trackForm && !detailSectionContent && !detailButtons) {
+            if (!mountTarget) {
                 return;
             }
 
@@ -471,43 +493,31 @@
             currentRenderedId = itemId;
 
             const t = getStrings();
+            const box = document.createElement('section');
+            box.id = CONTAINER_ID;
+
+            const left = document.createElement('div');
+            left.className = 'subloom-left';
+
+            const brand = document.createElement('span');
+            brand.className = 'subloom-brand';
+            brand.textContent = 'SubLoom';
+
+            const modelEl = document.createElement('span');
+            modelEl.className = 'subloom-model';
+
+            left.appendChild(brand);
+            left.appendChild(modelEl);
+
             const actionsHost = document.createElement('div');
             actionsHost.className = 'subloom-inline';
             renderTransient(actionsHost, t.checking);
 
-            if (trackForm) {
-                const row = document.createElement('div');
-                row.id = CONTAINER_ID;
-                row.className = 'selectContainer trackSelectionFieldContainer flex-shrink-zero subloom-track-row';
+            box.appendChild(left);
+            box.appendChild(actionsHost);
+            mountTarget.appendChild(box);
 
-                const label = document.createElement('label');
-                label.className = 'selectLabel';
-                label.textContent = t.rowLabel;
-
-                row.appendChild(label);
-                row.appendChild(actionsHost);
-                trackForm.appendChild(row);
-            } else {
-                const row = document.createElement('div');
-                row.id = CONTAINER_ID;
-                row.className = 'subloom-section-row';
-
-                const label = document.createElement('span');
-                label.className = 'subloom-status-text';
-                label.textContent = 'SubLoom';
-
-                row.appendChild(label);
-                row.appendChild(makeSep());
-                row.appendChild(actionsHost);
-
-                if (detailSectionContent) {
-                    detailSectionContent.insertAdjacentElement('afterbegin', row);
-                } else if (detailButtons) {
-                    detailButtons.insertAdjacentElement('afterend', row);
-                }
-            }
-
-            await pollStatus(itemId, item.Type, actionsHost, false);
+            await pollStatus(itemId, item.Type, actionsHost, modelEl, false);
         } finally {
             mounting = false;
         }

@@ -1,7 +1,7 @@
 ---
 name: "SubLoom"
 guid: "c7a9d3b2-6e14-4f8a-9b52-1d8e3f4a6c90"
-version: "0.3.0.0"
+version: "0.3.1.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "On-demand bilingual SRT subtitle generation powered by OpenAI-compatible LLMs."
@@ -24,4 +24,4 @@ artifacts:
   - "System.Memory.Data.dll"
   - "System.Numerics.Tensors.dll"
 changelog: >
-  Refactor translation and sidecar delivery into pure Rx.NET pipelines with a first-class Saving stage, add Series-level batch actions, redesign detail-page controls as native inline links with automatic Chinese/English i18n, and auto-refresh/select the subtitle dropdown on completion or deletion.
+  Move SubLoom detail-page controls to the bottom of Series, Season, Movie, and Episode pages inside a minimal rectangular bordered box.
