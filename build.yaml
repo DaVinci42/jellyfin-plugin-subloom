@@ -1,7 +1,7 @@
 ---
 name: "SubLoom"
 guid: "c7a9d3b2-6e14-4f8a-9b52-1d8e3f4a6c90"
-version: "0.3.3.0"
+version: "0.3.4.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "On-demand bilingual SRT subtitle generation powered by OpenAI-compatible LLMs."
@@ -24,4 +24,4 @@ artifacts:
   - "System.Memory.Data.dll"
   - "System.Numerics.Tensors.dll"
 changelog: >
-  Add Test Connection button and POST /SubLoom/TestConnection endpoint with parallel Main/Fast model probing and multi-line status display.
+  Pre-check source subtitles to hide generation on unsupported items (such as PGS/VobSub bitmap-only or missing tracks), filter unsupported episodes from series/season batches, keep batch runs resilient to single-episode failures, and surface job errors with Retry in the detail UI.
