@@ -91,11 +91,16 @@ public interface ISubLoomStore
         CancellationToken cancellationToken = default);
 }
 
-public sealed class SubLoomStore : ISubLoomStore
+public sealed class SubLoomStore : ISubLoomStore, IDisposable
 {
     private readonly string _connectionString;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private bool _initialized;
+
+    public void Dispose()
+    {
+        _initGate.Dispose();
+    }
 
     public SubLoomStore(string databasePath)
     {

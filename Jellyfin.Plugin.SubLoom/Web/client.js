@@ -24,16 +24,23 @@
             deleteFailed: '删除失败',
             cancel: '取消',
             generateSingle: '生成双语字幕',
-            generateBatch: (scope, total) => `生成${scope}双语字幕 (${total} 集)`,
+            generateBatch: (scope, supported, total) => supported < total
+                ? `生成${scope}双语字幕 (${supported}/${total} 集可用)`
+                : `生成${scope}双语字幕 (${total} 集)`,
             continueBatch: '继续生成',
             generateWrite: '写入字幕',
             regenerate: '重新生成',
+            retry: '重试',
             del: '删除',
             generating: (pct, ratio) => `生成中 ${pct}%${ratio}`,
             readySingle: '已生成',
             readyBatch: (done, total) => `已生成 (${done}/${total})`,
             partialBatch: (done, total) => `已完成 ${done}/${total}`,
             cachedNotSaved: '有缓存未落盘',
+            failed: (msg) => msg ? `失败：${msg}` : '生成失败',
+            unsupportedBitmap: (detail) => detail ? `暂不支持（仅含 ${detail} 图形字幕）` : '暂不支持（仅含图形字幕）',
+            unsupportedTargetOnly: '无需生成（仅含目标语言字幕）',
+            unsupportedNone: '无可用文本源字幕',
             scopeSeries: '全剧',
             scopeSeason: '本季',
             scopeItem: '当前影片',
@@ -53,16 +60,23 @@
             deleteFailed: 'Delete failed',
             cancel: 'Cancel',
             generateSingle: 'Generate bilingual SRT',
-            generateBatch: (scope, total) => `Generate ${scope} (${total} ep)`,
+            generateBatch: (scope, supported, total) => supported < total
+                ? `Generate ${scope} (${supported}/${total} supported)`
+                : `Generate ${scope} (${total} ep)`,
             continueBatch: 'Resume',
             generateWrite: 'Save SRT',
             regenerate: 'Regenerate',
+            retry: 'Retry',
             del: 'Delete',
             generating: (pct, ratio) => `Generating ${pct}%${ratio}`,
             readySingle: 'Ready',
             readyBatch: (done, total) => `Ready (${done}/${total})`,
             partialBatch: (done, total) => `Completed ${done}/${total}`,
             cachedNotSaved: 'Cached',
+            failed: (msg) => msg ? `Failed: ${msg}` : 'Generation failed',
+            unsupportedBitmap: (detail) => detail ? `Unsupported (${detail} image subtitles only)` : 'Unsupported (image subtitles only)',
+            unsupportedTargetOnly: 'Target-language subtitles only',
+            unsupportedNone: 'No text source subtitles',
             scopeSeries: 'series',
             scopeSeason: 'season',
             scopeItem: 'this item',
@@ -132,6 +146,12 @@
             }
             #${CONTAINER_ID} .subloom-status-text {
                 color: var(--jf-palette-text-secondary, hsla(0, 0%, 100%, 0.7));
+            }
+            #${CONTAINER_ID} .subloom-status-text.muted {
+                opacity: 0.72;
+            }
+            #${CONTAINER_ID} .subloom-status-text.error {
+                color: var(--jf-palette-error-light, #d15353);
             }
             #${CONTAINER_ID} .subloom-sep {
                 color: var(--jf-palette-divider, hsla(0, 0%, 100%, 0.2));
@@ -320,9 +340,29 @@
         return span;
     }
 
+    function formatUnsupportedText(t, status) {
+        if (status.UnsupportedReason === 'bitmap_only') {
+            return t.unsupportedBitmap(status.UnsupportedDetail);
+        }
+        if (status.UnsupportedReason === 'target_only') {
+            return t.unsupportedTargetOnly;
+        }
+        return t.unsupportedNone;
+    }
+
+    function truncateMessage(msg, maxLen) {
+        if (!msg) {
+            return '';
+        }
+        const trimmed = String(msg).trim();
+        return trimmed.length > maxLen ? trimmed.slice(0, maxLen - 1) + '…' : trimmed;
+    }
+
     function renderActions(ui, itemId, itemType, status) {
         const t = getStrings();
         ui.actionsHost.innerHTML = '';
+        ui.statusEl.className = 'subloom-status-text';
+        ui.statusEl.title = '';
 
         const isBatch = itemType === 'Season' || itemType === 'Series';
         const scopeLabel = itemType === 'Series'
@@ -341,11 +381,14 @@
         ui.modelEl.textContent = status.ModelName ? status.ModelName : '';
 
         const total = status.TotalItems || 1;
+        const supported = typeof status.SupportedItems === 'number' ? status.SupportedItems : total;
+        const effectiveTotal = supported > 0 ? supported : total;
         const completed = status.CompletedItems || 0;
         const sidecars = status.SidecarFiles || 0;
+        const failed = status.FailedItems || 0;
         const busy = (status.ActiveItems || 0) > 0;
         const hasAny = completed > 0 || sidecars > 0;
-        const allReady = completed >= total && sidecars >= total;
+        const allReady = completed > 0 && completed >= effectiveTotal && sidecars >= effectiveTotal;
         const pct = Math.max(0, Math.min(100, Math.round(status.Percentage || 0)));
 
         if (busy || (isBatch && hasAny && !allReady)) {
@@ -362,7 +405,7 @@
                 await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Generate`);
                 await pollStatus(itemId, itemType, ui, true);
             } catch (err) {
-                renderTransient(ui, t.startFailed);
+                renderTransient(ui, t.startFailed, true);
             }
         };
 
@@ -375,7 +418,7 @@
                 await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Refresh`);
                 await pollStatus(itemId, itemType, ui, true);
             } catch (err) {
-                renderTransient(ui, t.refreshFailed);
+                renderTransient(ui, t.refreshFailed, true);
             }
         };
 
@@ -392,40 +435,63 @@
                     await reloadSubtitleDropdown(itemId);
                 }
             } catch (err) {
-                renderTransient(ui, t.deleteFailed);
+                renderTransient(ui, t.deleteFailed, true);
             }
         };
 
         if (busy) {
-            const ratio = isBatch ? ` (${completed}/${total})` : '';
+            const ratio = isBatch ? ` (${completed}/${effectiveTotal})` : '';
             ui.statusEl.textContent = t.generating(pct, ratio);
             ui.actionsHost.appendChild(makeLink(t.cancel, 'danger', runDelete));
             return;
         }
 
         if (allReady) {
-            ui.statusEl.textContent = isBatch ? t.readyBatch(completed, total) : t.readySingle;
-            ui.actionsHost.appendChild(makeLink(t.regenerate, 'muted', runRefresh));
-            ui.actionsHost.appendChild(makeSep());
+            ui.statusEl.textContent = isBatch ? t.readyBatch(completed, effectiveTotal) : t.readySingle;
+            if (supported > 0) {
+                ui.actionsHost.appendChild(makeLink(t.regenerate, 'muted', runRefresh));
+                ui.actionsHost.appendChild(makeSep());
+            }
             ui.actionsHost.appendChild(makeLink(t.del, 'danger', runDelete));
             return;
         }
 
         if (hasAny) {
-            ui.statusEl.textContent = isBatch ? t.partialBatch(completed, total) : t.cachedNotSaved;
-            ui.actionsHost.appendChild(makeLink(isBatch ? t.continueBatch : t.generateWrite, '', runGenerate));
-            ui.actionsHost.appendChild(makeSep());
-            ui.actionsHost.appendChild(makeLink(t.regenerate, 'muted', runRefresh));
-            ui.actionsHost.appendChild(makeSep());
+            ui.statusEl.textContent = isBatch ? t.partialBatch(completed, effectiveTotal) : t.cachedNotSaved;
+            if (supported > 0) {
+                ui.actionsHost.appendChild(makeLink(isBatch ? t.continueBatch : t.generateWrite, '', runGenerate));
+                ui.actionsHost.appendChild(makeSep());
+                ui.actionsHost.appendChild(makeLink(t.regenerate, 'muted', runRefresh));
+                ui.actionsHost.appendChild(makeSep());
+            }
             ui.actionsHost.appendChild(makeLink(t.del, 'danger', runDelete));
             return;
         }
 
+        if (status.Stage === 'Failed' || failed > 0) {
+            const fullMsg = status.Message || '';
+            ui.statusEl.className = 'subloom-status-text error';
+            ui.statusEl.textContent = t.failed(truncateMessage(fullMsg, 72));
+            ui.statusEl.title = fullMsg;
+            if (supported > 0) {
+                ui.actionsHost.appendChild(makeLink(t.retry, '', runGenerate));
+            }
+            return;
+        }
+
+        if (supported === 0 || status.Stage === 'Unsupported') {
+            ui.statusEl.className = 'subloom-status-text muted';
+            ui.statusEl.textContent = formatUnsupportedText(t, status);
+            return;
+        }
+
         ui.statusEl.textContent = '';
-        ui.actionsHost.appendChild(makeLink(isBatch ? t.generateBatch(scopeLabel, total) : t.generateSingle, '', runGenerate));
+        ui.actionsHost.appendChild(makeLink(isBatch ? t.generateBatch(scopeLabel, supported, total) : t.generateSingle, '', runGenerate));
     }
 
-    function renderTransient(ui, text) {
+    function renderTransient(ui, text, isError) {
+        ui.statusEl.className = isError ? 'subloom-status-text error' : 'subloom-status-text';
+        ui.statusEl.title = '';
         ui.statusEl.textContent = text;
         ui.actionsHost.innerHTML = '';
     }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.SubLoom.Llm;
@@ -67,8 +68,9 @@ public sealed class TermFixer
         {
             var batchPositions = matchedIndices.Skip(offset).Take(batchSize).ToArray();
             var payload = batchPositions.ToDictionary(
-                pos => updated[pos].Index.ToString(),
-                pos => updated[pos].TranslatedText);
+                pos => updated[pos].Index.ToString(CultureInfo.InvariantCulture),
+                pos => updated[pos].TranslatedText
+            );
 
             var rulesDescription = string.Join(
                 "\n",
@@ -112,7 +114,7 @@ public sealed class TermFixer
             foreach (var pos in batchPositions)
             {
                 var cue = updated[pos];
-                var key = cue.Index.ToString();
+                var key = cue.Index.ToString(CultureInfo.InvariantCulture);
                 if (parsed is not null &&
                     parsed.TryGetValue(key, out var candidate) &&
                     !string.IsNullOrWhiteSpace(candidate) &&

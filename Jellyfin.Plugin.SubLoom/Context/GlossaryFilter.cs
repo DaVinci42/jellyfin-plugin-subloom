@@ -143,7 +143,7 @@ public static class GlossaryFilter
 
         var escaped = Regex.Escape(term);
         var pattern = $@"(?<![\p{{L}}\p{{N}}_]){escaped}(?![\p{{L}}\p{{N}}_])";
-        return Regex.Matches(text, pattern, RegexOptions.CultureInvariant).Count;
+        return Regex.Count(text, pattern, RegexOptions.CultureInvariant);
     }
 
     public static bool ContainsCjk(string value)

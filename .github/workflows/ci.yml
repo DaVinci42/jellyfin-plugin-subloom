@@ -19,6 +19,9 @@ jobs:
       - name: Install ffmpeg for subtitle fixture tests
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      - name: Check formatting
+        run: dotnet format --verify-no-changes
+
       - name: Build
         run: dotnet build --configuration Release
 

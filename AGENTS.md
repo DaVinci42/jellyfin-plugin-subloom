@@ -84,8 +84,9 @@ jellyfin-plugin-subloom/
 # Enter dev shell (automatic with direnv)
 nix develop
 
-# Build and test (no Jellyfin server required)
-dotnet build
+# Format check, build, and test (no Jellyfin server required)
+dotnet format --verify-no-changes
+dotnet build --configuration Release
 dotnet test
 ```
 

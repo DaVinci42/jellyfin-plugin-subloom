@@ -37,9 +37,148 @@ public sealed class SourceExtractor : ISourceExtractor
         "ass",
         "ssa",
         "webvtt",
+        "vtt",
         "mov_text",
         "text"
     };
+
+    public static bool IsSupportedTextCodec(string? codec) =>
+        !string.IsNullOrWhiteSpace(codec) && SupportedTextCodecs.Contains(codec.Trim());
+
+    public static string? FormatBitmapCodecName(string? codec)
+    {
+        if (string.IsNullOrWhiteSpace(codec))
+        {
+            return null;
+        }
+
+        var normalized = codec.Trim().ToLowerInvariant();
+        if (normalized.Contains("pgs", StringComparison.Ordinal))
+        {
+            return "PGS";
+        }
+
+        if (normalized.Contains("dvd", StringComparison.Ordinal) || normalized.Contains("vobsub", StringComparison.Ordinal))
+        {
+            return "VobSub";
+        }
+
+        if (normalized.Contains("dvb", StringComparison.Ordinal))
+        {
+            return "DVB";
+        }
+
+        if (normalized.Contains("xsub", StringComparison.Ordinal))
+        {
+            return "XSUB";
+        }
+
+        return codec.Trim().ToUpperInvariant();
+    }
+
+    public static SourceAvailability EvaluateAvailability(
+        string? mediaPath,
+        IEnumerable<SubtitleTrackDescriptor> subtitleTracks,
+        string targetLanguage,
+        string? preferredSourceLanguage = null)
+    {
+        if (!string.IsNullOrWhiteSpace(mediaPath) &&
+            FindBestSidecar(mediaPath, targetLanguage, preferredSourceLanguage) is not null)
+        {
+            return new SourceAvailability(SourceAvailabilityKind.Available);
+        }
+
+        var hasTargetOnlyText = false;
+        var bitmapCodecs = new List<string>();
+        var seenBitmap = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var track in subtitleTracks)
+        {
+            if (track.IsExternal && IsGeneratedSidecarPath(track.Path))
+            {
+                continue;
+            }
+
+            var isSupportedText = track.IsExternal
+                ? IsSupportedExternalTrack(track)
+                : IsSupportedTextCodec(track.Codec);
+
+            if (isSupportedText)
+            {
+                var rawLang = ResolveTrackLanguage(track);
+                if (!LanguageNormalizer.AreSameFamily(rawLang, targetLanguage))
+                {
+                    return new SourceAvailability(SourceAvailabilityKind.Available);
+                }
+
+                hasTargetOnlyText = true;
+                continue;
+            }
+
+            if (track.IsTextSubtitleStream == false || !string.IsNullOrWhiteSpace(track.Codec))
+            {
+                var label = FormatBitmapCodecName(track.Codec) ?? "Bitmap";
+                if (seenBitmap.Add(label))
+                {
+                    bitmapCodecs.Add(label);
+                }
+            }
+        }
+
+        if (bitmapCodecs.Count > 0)
+        {
+            return new SourceAvailability(SourceAvailabilityKind.BitmapOnly, string.Join("/", bitmapCodecs));
+        }
+
+        if (hasTargetOnlyText)
+        {
+            return new SourceAvailability(SourceAvailabilityKind.TargetLanguageOnly);
+        }
+
+        return new SourceAvailability(SourceAvailabilityKind.NoSubtitles);
+    }
+
+    private static bool IsGeneratedSidecarPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        var fileName = Path.GetFileNameWithoutExtension(path);
+        return fileName.Contains(".subloom", StringComparison.OrdinalIgnoreCase) ||
+               fileName.Contains(".bilingual", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSupportedExternalTrack(SubtitleTrackDescriptor track)
+    {
+        if (!string.IsNullOrWhiteSpace(track.Path))
+        {
+            var ext = Path.GetExtension(track.Path);
+            if (!string.IsNullOrWhiteSpace(ext))
+            {
+                return SupportedSidecarExtensions.Contains(ext);
+            }
+        }
+
+        return IsSupportedTextCodec(track.Codec);
+    }
+
+    private static string ResolveTrackLanguage(SubtitleTrackDescriptor track)
+    {
+        if (!string.IsNullOrWhiteSpace(track.Language))
+        {
+            return track.Language;
+        }
+
+        if (track.IsExternal && !string.IsNullOrWhiteSpace(track.Path))
+        {
+            var name = Path.GetFileNameWithoutExtension(track.Path);
+            return ExtractLanguageFromSuffix(name);
+        }
+
+        return "und";
+    }
 
     private readonly Func<string?> _ffmpegPathProvider;
     private readonly Func<string?> _ffprobePathProvider;

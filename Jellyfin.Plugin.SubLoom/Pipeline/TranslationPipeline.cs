@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reactive.Linq;
 using System.Text;
 using System.Text.Json;
@@ -352,8 +353,9 @@ public sealed class TranslationPipeline
         CancellationToken cancellationToken)
     {
         var input = batch.ToDictionary(
-            static c => c.Index.ToString(),
-            static c => new { source = c.SourceText, draft = c.TranslatedText });
+            static c => c.Index.ToString(CultureInfo.InvariantCulture),
+            static c => new { source = c.SourceText, draft = c.TranslatedText }
+        );
 
         var response = await ctx.MainClient!.GetResponseAsync(
             [
@@ -386,7 +388,7 @@ public sealed class TranslationPipeline
         if (refined is not null)
         {
             var updated = batch
-                .Select(c => refined.TryGetValue(c.Index.ToString(), out var text) && !string.IsNullOrWhiteSpace(text)
+                .Select(c => refined.TryGetValue(c.Index.ToString(CultureInfo.InvariantCulture), out var text) && !string.IsNullOrWhiteSpace(text)
                     ? c with { TranslatedText = SubtitlePostProcessor.CleanTranslatedText(text, ctx.TargetLanguage) }
                     : c)
                 .ToArray();
@@ -526,7 +528,10 @@ public sealed class TranslationPipeline
             userSb.AppendLine();
         }
 
-        var inputMap = cues.ToDictionary(static c => c.Index.ToString(), static c => c.Text);
+        var inputMap = cues.ToDictionary(
+            static c => c.Index.ToString(CultureInfo.InvariantCulture),
+            static c => c.Text
+        );
         userSb.AppendLine("# LINES TO TRANSLATE (RETURN STRICT JSON OBJECT WITH IDENTICAL KEYS)");
         userSb.AppendLine(JsonSerializer.Serialize(inputMap));
 
@@ -594,7 +599,10 @@ public sealed class TranslationPipeline
         IReadOnlyList<GlossaryTerm> allTerms)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"You are an expert subtitle translator localizing dialogue from {sourceLang.DisplayName} into natural, concise {targetLang.DisplayName}.");
+        sb.AppendLine(
+            CultureInfo.InvariantCulture,
+            $"You are an expert subtitle translator localizing dialogue from {sourceLang.DisplayName} into natural, concise {targetLang.DisplayName}."
+        );
         sb.AppendLine("Rules:");
         sb.AppendLine("- Preserve timing alignment: return a strict JSON object with the exact same numeric string keys as input.");
         sb.AppendLine("- Never merge, drop, or reorder keys.");

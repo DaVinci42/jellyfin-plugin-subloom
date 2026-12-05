@@ -13,6 +13,7 @@ public sealed class JobCoordinator : IDisposable
     private readonly TranslationPipeline _pipeline;
     private readonly ISubLoomStore _store;
     private readonly ConcurrentDictionary<JobKey, ActiveJob> _activeJobs = new();
+    private readonly ConcurrentDictionary<JobKey, JobProgress> _recentFailures = new();
 
     public JobCoordinator(TranslationPipeline pipeline, ISubLoomStore store)
     {
@@ -25,6 +26,7 @@ public sealed class JobCoordinator : IDisposable
         PluginConfiguration configuration)
     {
         var key = BuildKey(request, configuration);
+        _recentFailures.TryRemove(key, out _);
         var active = _activeJobs.GetOrAdd(key, _ => CreateAndStartJob(key, request, configuration));
         return active.Subject.AsObservable();
     }
@@ -43,6 +45,7 @@ public sealed class JobCoordinator : IDisposable
         foreach (var request in requests)
         {
             var key = BuildKey(request, configuration);
+            _recentFailures.TryRemove(key, out _);
             var owned = false;
             var active = _activeJobs.GetOrAdd(key, _ =>
             {
@@ -54,13 +57,20 @@ public sealed class JobCoordinator : IDisposable
 
         queued
             .ToObservable()
-            .Select(item => item.Owned
-                ? RunDeferredJob(item.Key, item.Request, configuration, item.Job)
-                : item.Job.Subject.AsObservable().IgnoreElements())
+            .Select(item =>
+            {
+                var stream = item.Owned
+                    ? RunDeferredJob(item.Key, item.Request, configuration, item.Job)
+                    : item.Job.Subject.AsObservable().IgnoreElements();
+
+                return stream.Catch<JobProgress, Exception>(ex =>
+                {
+                    onError?.Invoke(ex);
+                    return Observable.Empty<JobProgress>();
+                });
+            })
             .Concat()
-            .Subscribe(
-                _ => { },
-                ex => onError?.Invoke(ex));
+            .Subscribe();
 
         return requests.Count;
     }
@@ -94,6 +104,32 @@ public sealed class JobCoordinator : IDisposable
             : null;
     }
 
+    public JobProgress? GetRecentFailure(Guid itemId, string targetLanguage, string modelName)
+    {
+        var targetCode = LanguageNormalizer.Normalize(targetLanguage).CanonicalCode;
+        return _recentFailures.TryGetValue(new JobKey(itemId, targetCode, modelName.Trim()), out var failure)
+            ? failure
+            : null;
+    }
+
+    public void ClearFailures(Guid itemId, string? targetLanguage = null, string? modelName = null)
+    {
+        var normalizedLang = string.IsNullOrWhiteSpace(targetLanguage)
+            ? null
+            : LanguageNormalizer.Normalize(targetLanguage).CanonicalCode;
+        var normalizedModel = string.IsNullOrWhiteSpace(modelName)
+            ? null
+            : modelName.Trim();
+
+        foreach (var key in _recentFailures.Keys)
+        {
+            if (MatchesFilter(key, itemId, normalizedLang, normalizedModel))
+            {
+                _recentFailures.TryRemove(key, out _);
+            }
+        }
+    }
+
     public IReadOnlyList<JobProgress> ListActiveProgress() =>
         _activeJobs.Values.Select(static j => j.LatestProgress).ToArray();
 
@@ -106,20 +142,12 @@ public sealed class JobCoordinator : IDisposable
             ? null
             : modelName.Trim();
 
+        ClearFailures(itemId, normalizedLang, normalizedModel);
+
         var cancelled = 0;
         foreach (var (key, job) in _activeJobs)
         {
-            if (key.ItemId != itemId)
-            {
-                continue;
-            }
-
-            if (normalizedLang is not null && !string.Equals(key.TargetLanguage, normalizedLang, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (normalizedModel is not null && !string.Equals(key.ModelName, normalizedModel, StringComparison.Ordinal))
+            if (!MatchesFilter(key, itemId, normalizedLang, normalizedModel))
             {
                 continue;
             }
@@ -140,6 +168,27 @@ public sealed class JobCoordinator : IDisposable
         }
 
         _activeJobs.Clear();
+        _recentFailures.Clear();
+    }
+
+    private static bool MatchesFilter(JobKey key, Guid itemId, string? normalizedLang, string? normalizedModel)
+    {
+        if (key.ItemId != itemId)
+        {
+            return false;
+        }
+
+        if (normalizedLang is not null && !string.Equals(key.TargetLanguage, normalizedLang, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (normalizedModel is not null && !string.Equals(key.ModelName, normalizedModel, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private static JobKey BuildKey(TranslationRequest request, PluginConfiguration configuration)
@@ -197,7 +246,7 @@ public sealed class JobCoordinator : IDisposable
     {
         _pipeline
             .Run(request, configuration)
-            .Subscribe(
+            .Do(
                 progress =>
                 {
                     active.LatestProgress = progress;
@@ -205,15 +254,20 @@ public sealed class JobCoordinator : IDisposable
                 },
                 ex =>
                 {
-                    active.LatestProgress = new JobProgress(key.ItemId, key.TargetLanguage, key.ModelName, JobStage.Failed, 0, 0, ex.Message);
+                    var failed = new JobProgress(key.ItemId, key.TargetLanguage, key.ModelName, JobStage.Failed, 0, 0, ex.Message);
+                    active.LatestProgress = failed;
+                    _recentFailures[key] = failed;
                     active.Subject.OnError(ex);
-                    _activeJobs.TryRemove(key, out _);
                 },
                 () =>
                 {
+                    _recentFailures.TryRemove(key, out _);
                     active.Subject.OnCompleted();
-                    _activeJobs.TryRemove(key, out _);
-                },
+                })
+            .Finally(() => _activeJobs.TryRemove(key, out _))
+            .Subscribe(
+                _ => { },
+                _ => { },
                 active.Cancellation.Token);
     }
 

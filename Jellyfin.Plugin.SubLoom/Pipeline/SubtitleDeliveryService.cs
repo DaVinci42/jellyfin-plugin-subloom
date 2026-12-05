@@ -9,6 +9,7 @@ using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Logging;
 
@@ -20,12 +21,16 @@ public sealed record ItemActionStatus(
     string TargetLanguage,
     string ModelName,
     int TotalItems,
+    int SupportedItems,
     int CompletedItems,
     int ActiveItems,
+    int FailedItems,
     int SidecarFiles,
     string Stage,
     double Percentage,
-    string? Message);
+    string? Message,
+    string? UnsupportedReason = null,
+    string? UnsupportedDetail = null);
 
 public sealed record ItemDeleteResult(
     int CancelledJobs,
@@ -74,7 +79,7 @@ public sealed class SubtitleDeliveryService
         }
 
         var targets = ResolveTargetVideos(root);
-        if (targets.Count == 0)
+        if (targets.Length == 0)
         {
             return null;
         }
@@ -83,15 +88,29 @@ public sealed class SubtitleDeliveryService
         var lang = ResolveTargetLanguage(targetLanguage, config);
         var model = config.MainModel.Trim();
 
+        var supportedCount = 0;
         var completedCount = 0;
         var activeCount = 0;
+        var failedCount = 0;
         var sidecarCount = 0;
         double progressSum = 0;
         string? activeMessage = null;
         string? activeStage = null;
+        string? lastError = null;
+        var unavailable = new List<SourceAvailability>();
 
         foreach (var video in targets)
         {
+            var availability = EvaluateVideoAvailability(video, lang);
+            if (availability.IsSupported)
+            {
+                supportedCount++;
+            }
+            else
+            {
+                unavailable.Add(availability);
+            }
+
             var sidecarPath = BuildSidecarPath(video.Path, lang);
             if (!string.IsNullOrWhiteSpace(sidecarPath) && File.Exists(sidecarPath))
             {
@@ -108,23 +127,41 @@ public sealed class SubtitleDeliveryService
                 continue;
             }
 
+            var recentFailure = _jobCoordinator.GetRecentFailure(video.Id, lang, model);
             var job = await _store.GetJobAsync(video.Id, lang, model, cancellationToken).ConfigureAwait(false);
             if (job is { Status: TranslationJobStatus.Completed })
             {
                 completedCount++;
                 progressSum += 100.0;
             }
+            else if (recentFailure is not null)
+            {
+                failedCount++;
+                lastError ??= recentFailure.Message;
+            }
+            else if (job is { Status: TranslationJobStatus.Failed })
+            {
+                failedCount++;
+                lastError ??= job.ErrorMessage;
+            }
         }
+
+        var effectiveTotal = supportedCount > 0 ? supportedCount : targets.Length;
+        var (unsupportedReason, unsupportedDetail) = AggregateUnsupported(unavailable);
 
         var stage = activeCount > 0
             ? activeStage ?? "Running"
-            : completedCount == targets.Count && sidecarCount == targets.Count
+            : completedCount > 0 && completedCount >= effectiveTotal && sidecarCount >= effectiveTotal
                 ? "Ready"
                 : completedCount > 0
                     ? "Partial"
-                    : "Idle";
+                    : failedCount > 0
+                        ? "Failed"
+                        : supportedCount == 0
+                            ? "Unsupported"
+                            : "Idle";
 
-        var pct = targets.Count == 0 ? 0 : Math.Clamp(progressSum / targets.Count, 0, 100);
+        var pct = effectiveTotal == 0 ? 0 : Math.Clamp(progressSum / effectiveTotal, 0, 100);
         return new ItemActionStatus(
             ItemId: root.Id,
             ItemKind: root switch
@@ -133,17 +170,22 @@ public sealed class SubtitleDeliveryService
                 Season => "Season",
                 Movie => "Movie",
                 Episode => "Episode",
-                _ => root.GetType().Name
+                _ => root.GetType().Name,
             },
             TargetLanguage: lang,
             ModelName: model,
-            TotalItems: targets.Count,
+            TotalItems: targets.Length,
+            SupportedItems: supportedCount,
             CompletedItems: completedCount,
             ActiveItems: activeCount,
+            FailedItems: failedCount,
             SidecarFiles: sidecarCount,
             Stage: stage,
             Percentage: Math.Round(pct, 1),
-            Message: activeMessage);
+            Message: activeCount > 0 ? activeMessage : lastError,
+            UnsupportedReason: unsupportedReason,
+            UnsupportedDetail: unsupportedDetail
+        );
     }
 
     public int TriggerBackgroundGeneration(
@@ -158,7 +200,7 @@ public sealed class SubtitleDeliveryService
         }
 
         var targets = ResolveTargetVideos(root);
-        if (targets.Count == 0)
+        if (targets.Length == 0)
         {
             return 0;
         }
@@ -168,12 +210,16 @@ public sealed class SubtitleDeliveryService
         var model = config.MainModel.Trim();
 
         var requests = targets
-            .Where(static video => !string.IsNullOrWhiteSpace(video.Path))
+            .Where(video => !string.IsNullOrWhiteSpace(video.Path) && EvaluateVideoAvailability(video, lang).IsSupported)
             .Select(video =>
             {
                 if (forceRestart)
                 {
                     _jobCoordinator.CancelMatching(video.Id, lang, model);
+                }
+                else
+                {
+                    _jobCoordinator.ClearFailures(video.Id, lang, model);
                 }
 
                 return new TranslationRequest(
@@ -205,7 +251,7 @@ public sealed class SubtitleDeliveryService
         }
 
         var targets = ResolveTargetVideos(root);
-        if (targets.Count == 0)
+        if (targets.Length == 0)
         {
             return null;
         }
@@ -329,7 +375,7 @@ public sealed class SubtitleDeliveryService
         return deleted;
     }
 
-    private IReadOnlyList<BaseItem> ResolveTargetVideos(BaseItem root)
+    private BaseItem[] ResolveTargetVideos(BaseItem root)
     {
         if (root is Movie or Episode)
         {
@@ -355,6 +401,48 @@ public sealed class SubtitleDeliveryService
         }
 
         return Array.Empty<BaseItem>();
+    }
+
+    private static SourceAvailability EvaluateVideoAvailability(BaseItem video, string targetLanguage)
+    {
+        var mediaStreams = video.GetMediaStreams() ?? Array.Empty<MediaStream>();
+        var subtitleTracks = mediaStreams
+            .Where(static s => s.Type == MediaStreamType.Subtitle)
+            .Select(static s => new SubtitleTrackDescriptor(
+                Codec: s.Codec,
+                Language: s.Language,
+                IsExternal: s.IsExternal,
+                Path: s.Path,
+                IsTextSubtitleStream: s.IsTextSubtitleStream));
+
+        return SourceExtractor.EvaluateAvailability(video.Path, subtitleTracks, targetLanguage);
+    }
+
+    public static (string? Reason, string? Detail) AggregateUnsupported(IReadOnlyList<SourceAvailability> unavailable)
+    {
+        if (unavailable.Count == 0)
+        {
+            return (null, null);
+        }
+
+        var bitmapEntries = unavailable
+            .Where(static a => a.Kind == SourceAvailabilityKind.BitmapOnly)
+            .ToArray();
+        if (bitmapEntries.Length > 0)
+        {
+            var codecs = bitmapEntries
+                .SelectMany(static a => (a.Detail ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            return ("bitmap_only", codecs.Length > 0 ? string.Join("/", codecs) : null);
+        }
+
+        if (unavailable.Any(static a => a.Kind == SourceAvailabilityKind.TargetLanguageOnly))
+        {
+            return ("target_only", null);
+        }
+
+        return ("no_subtitles", null);
     }
 
     private static string ResolveTargetLanguage(string? requested, PluginConfiguration config)

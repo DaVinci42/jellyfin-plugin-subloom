@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
 
     <JellyfinVersion>12.4.0</JellyfinVersion>
     <JellyfinTargetAbi>$(JellyfinVersion).0</JellyfinTargetAbi>

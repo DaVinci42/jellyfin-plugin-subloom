@@ -213,6 +213,79 @@ public sealed class TranslationPipelineTests : IDisposable
         Assert.Equal(JobStage.Completed, stages[^1]);
     }
 
+    [Fact]
+    public async Task JobCoordinator_RetainsRecentFailureAndContinuesSequentialBatchOnError()
+    {
+        var cues = new[]
+        {
+            new SubtitleCue(1, TimeSpan.Zero, TimeSpan.FromSeconds(2), "Hello batch")
+        };
+
+        var sourceExtractor = new SelectiveSourceExtractor(path =>
+            path.Contains("ok.mkv", StringComparison.Ordinal)
+                ? new ExtractedSourceSubtitle("en", cues, "hash-ok", "sidecar:ok.srt")
+                : null);
+
+        var factory = new StubChatClientFactory(_ => new StubChatClient((messages, _) =>
+        {
+            var userText = messages.Last().Text ?? string.Empty;
+            return userText.Contains("# SUBTITLE EXCERPTS", StringComparison.Ordinal)
+                ? new ChatResponse(new ChatMessage(ChatRole.Assistant, """{"terms":[]}"""))
+                : new ChatResponse(new ChatMessage(ChatRole.Assistant, """{"1":"你好批次"}"""));
+        }));
+
+        var pipeline = new TranslationPipeline(sourceExtractor, _store, factory, new GlossaryExtractor());
+        using var coordinator = new JobCoordinator(pipeline, _store);
+
+        var failItemId = Guid.NewGuid();
+        var okItemId = Guid.NewGuid();
+        var seriesId = Guid.NewGuid();
+        var delivered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var errors = new List<Exception>();
+
+        var config = new PluginConfiguration();
+        var requests = new[]
+        {
+            new TranslationRequest(new MediaContext(failItemId, seriesId, "Ep1"), "pgs-only.mkv", "zh-Hans"),
+            new TranslationRequest(
+                new MediaContext(okItemId, seriesId, "Ep2"),
+                "ok.mkv",
+                "zh-Hans",
+                OnDeliverAsync: (deliveredCues, _) =>
+                {
+                    delivered.TrySetResult(deliveredCues.Count);
+                    return Task.CompletedTask;
+                })
+        };
+
+        var queued = coordinator.EnqueueSequentialBatch(requests, config, ex => errors.Add(ex));
+        Assert.Equal(2, queued);
+
+        var count = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, count);
+        Assert.Single(errors);
+
+        var failure = coordinator.GetRecentFailure(failItemId, "zh-Hans", config.MainModel);
+        Assert.NotNull(failure);
+        Assert.Equal(JobStage.Failed, failure!.Stage);
+        Assert.Contains("No sidecar or embedded text subtitles", failure.Message, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Null(coordinator.GetRecentFailure(okItemId, "zh-Hans", config.MainModel));
+        Assert.Empty(coordinator.ListActiveProgress());
+
+        coordinator.ClearFailures(failItemId, "zh-Hans", config.MainModel);
+        Assert.Null(coordinator.GetRecentFailure(failItemId, "zh-Hans", config.MainModel));
+    }
+
+    private sealed class SelectiveSourceExtractor(Func<string, ExtractedSourceSubtitle?> resolver) : ISourceExtractor
+    {
+        public Task<bool> HasAvailableSourceAsync(string mediaPath, string targetLanguage, string? preferredSourceLanguage = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(resolver(mediaPath) is not null);
+
+        public Task<ExtractedSourceSubtitle?> ExtractAsync(string mediaPath, string targetLanguage, string? preferredSourceLanguage = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(resolver(mediaPath));
+    }
+
     private sealed class StubSourceExtractor(ExtractedSourceSubtitle subtitle) : ISourceExtractor
     {
         public Task<bool> HasAvailableSourceAsync(string mediaPath, string targetLanguage, string? preferredSourceLanguage = null, CancellationToken cancellationToken = default)
