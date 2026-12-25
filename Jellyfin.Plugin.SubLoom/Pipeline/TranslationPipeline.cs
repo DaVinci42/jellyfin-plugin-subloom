@@ -43,18 +43,18 @@ public sealed class TranslationPipeline
         {
             long? activeJobId = null;
 
-            return Observable.Return(MakeProgress(request.MediaContext.ItemId, targetLang.CanonicalCode, modelName, JobStage.ExtractingSource, 0, 0, "Extracting source subtitles"))
+            return Observable.Return(new JobProgress(request.MediaContext.ItemId, targetLang.CanonicalCode, modelName, JobStage.ExtractingSource, 0, 0, "Extracting source subtitles"))
                 .Concat(
                     Observable.FromAsync(ct => ExtractSourceAsync(request, targetLang, ct))
                         .SelectMany(extracted => PrepareContextStream(request, configuration, targetLang, modelName, extracted, id => activeJobId = id))
                         .SelectMany(ctx => ExecutePipeline(ctx).Finally(ctx.Dispose)))
                 .Catch<JobProgress, OperationCanceledException>(_ =>
                     Observable.FromAsync(() => MarkTerminalStatusAsync(activeJobId, TranslationJobStatus.Cancelled, "Cancelled"))
-                        .Select(_ => MakeProgress(request.MediaContext.ItemId, targetLang.CanonicalCode, modelName, JobStage.Cancelled, 0, 0, "Cancelled")))
+                        .Select(_ => new JobProgress(request.MediaContext.ItemId, targetLang.CanonicalCode, modelName, JobStage.Cancelled, 0, 0, "Cancelled")))
                 .Catch<JobProgress, Exception>(ex =>
                     Observable.FromAsync(() => MarkTerminalStatusAsync(activeJobId, TranslationJobStatus.Failed, ex.Message))
                         .SelectMany(_ => Observable.Concat(
-                            Observable.Return(MakeProgress(request.MediaContext.ItemId, targetLang.CanonicalCode, modelName, JobStage.Failed, 0, 0, ex.Message)),
+                            Observable.Return(new JobProgress(request.MediaContext.ItemId, targetLang.CanonicalCode, modelName, JobStage.Failed, 0, 0, ex.Message)),
                             Observable.Throw<JobProgress>(ex))));
         });
     }
@@ -93,7 +93,8 @@ public sealed class TranslationPipeline
                         sourceLang,
                         targetLang,
                         modelName,
-                        extracted.Cues);
+                        extracted.Cues,
+                        cachedCues);
                 }
             }
 
@@ -111,13 +112,17 @@ public sealed class TranslationPipeline
             var checkpointCues = await _store.GetTranslatedCuesAsync(job.JobId, ct).ConfigureAwait(false);
             var completedIndices = checkpointCues.Select(static c => c.Index).ToHashSet();
 
-            var effectiveConfig = CreateEffectiveConfiguration(configuration, modelName);
-            var mainClient = _chatClientFactory.CreateClient(effectiveConfig, LlmModelSlot.Main);
-            var fastClient = _chatClientFactory.CreateClient(effectiveConfig, LlmModelSlot.Fast);
+            var mainClient = _chatClientFactory.CreateClient(configuration, modelName);
+            var fastModelName = string.IsNullOrWhiteSpace(configuration.FastModel)
+                ? modelName
+                : configuration.FastModel.Trim();
+            var fastClient = string.Equals(fastModelName, modelName, StringComparison.Ordinal)
+                ? mainClient
+                : _chatClientFactory.CreateClient(configuration, fastModelName);
 
             return PipelineContext.CreateActive(
                 request,
-                effectiveConfig,
+                configuration,
                 job.JobId,
                 sourceLang,
                 targetLang,
@@ -146,11 +151,9 @@ public sealed class TranslationPipeline
             .Concat(Observable.Return(ctx.Progress(JobStage.Completed, ctx.TotalCues, "Completed")));
     }
 
-    private IObservable<JobProgress> GlossaryStep(PipelineContext ctx)
-    {
-        return Observable.Return(ctx.Progress(JobStage.BuildingGlossary, ctx.InitialCompleted, "Preparing series glossary and cast context"))
-            .Concat(Observable.FromAsync(ct => LoadAndExtractGlossaryAsync(ctx, ct)).IgnoreElements().Select(_ => default(JobProgress)!));
-    }
+    private IObservable<JobProgress> GlossaryStep(PipelineContext ctx) =>
+        Observable.Return(ctx.Progress(JobStage.BuildingGlossary, ctx.InitialCompleted, "Preparing series glossary and cast context"))
+            .Concat(RunAction(ct => LoadAndExtractGlossaryAsync(ctx, ct)));
 
     private IObservable<JobProgress> TranslateChunksStep(PipelineContext ctx)
     {
@@ -177,9 +180,8 @@ public sealed class TranslationPipeline
         });
     }
 
-    private IObservable<JobProgress> RetryUntranslatedStep(PipelineContext ctx)
-    {
-        return Observable.FromAsync(async ct =>
+    private IObservable<JobProgress> RetryUntranslatedStep(PipelineContext ctx) =>
+        RunAction(async ct =>
         {
             var allTranslated = await _store.GetTranslatedCuesAsync(ctx.JobId, ct).ConfigureAwait(false);
             var suspectIndices = SubtitlePostProcessor.FindUntranslatedCueIndices(allTranslated, ctx.SourceLanguage, ctx.TargetLanguage);
@@ -192,8 +194,7 @@ public sealed class TranslationPipeline
             var retryCues = ctx.SourceCues.Where(c => suspectSet.Contains(c.Index)).ToArray();
             var retryChunk = new SubtitleChunk(0, retryCues, Array.Empty<SubtitleCue>(), Array.Empty<SubtitleCue>());
             await TranslateAndPersistChunkAsync(ctx, retryChunk, ct).ConfigureAwait(false);
-        }).IgnoreElements().Select(_ => default(JobProgress)!);
-    }
+        });
 
     private IObservable<JobProgress> RefineStep(PipelineContext ctx)
     {
@@ -218,12 +219,8 @@ public sealed class TranslationPipeline
                     }));
     }
 
-    private IObservable<JobProgress> MarkCompletedStep(PipelineContext ctx)
-    {
-        return Observable.FromAsync(ct => _store.UpdateJobStatusAsync(ctx.JobId, TranslationJobStatus.Completed, null, ct))
-            .IgnoreElements()
-            .Select(_ => default(JobProgress)!);
-    }
+    private IObservable<JobProgress> MarkCompletedStep(PipelineContext ctx) =>
+        RunAction(ct => _store.UpdateJobStatusAsync(ctx.JobId, TranslationJobStatus.Completed, null, ct));
 
     private IObservable<JobProgress> DeliverStep(PipelineContext ctx)
     {
@@ -233,13 +230,16 @@ public sealed class TranslationPipeline
         }
 
         return Observable.Return(ctx.Progress(JobStage.Saving, ctx.TotalCues, "Saving subtitle and refreshing library"))
-            .Concat(
-                Observable.FromAsync(async ct =>
-                {
-                    var cues = await _store.GetTranslatedCuesAsync(ctx.JobId, ct).ConfigureAwait(false);
-                    await ctx.Request.OnDeliverAsync(cues, ct).ConfigureAwait(false);
-                }).IgnoreElements().Select(_ => default(JobProgress)!));
+            .Concat(RunAction(async ct =>
+            {
+                var cues = ctx.CachedCues
+                    ?? await _store.GetTranslatedCuesAsync(ctx.JobId, ct).ConfigureAwait(false);
+                await ctx.Request.OnDeliverAsync(cues, ct).ConfigureAwait(false);
+            }));
     }
+
+    private static IObservable<JobProgress> RunAction(Func<CancellationToken, Task> action) =>
+        Observable.FromAsync(action).IgnoreElements().Select(static _ => default(JobProgress)!);
 
     private async Task<ExtractedSourceSubtitle> ExtractSourceAsync(
         TranslationRequest request,
@@ -371,21 +371,8 @@ public sealed class TranslationPipeline
             },
             cancellationToken).ConfigureAwait(false);
 
-        var json = LlmJsonParser.ExtractJsonPayload(response.Text ?? string.Empty);
-        Dictionary<string, string>? refined = null;
-        if (!string.IsNullOrWhiteSpace(json))
-        {
-            try
-            {
-                refined = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
-            }
-            catch (JsonException)
-            {
-                refined = null;
-            }
-        }
-
-        if (refined is not null)
+        if (LlmJsonParser.TryDeserialize<Dictionary<string, string>>(response.Text ?? string.Empty, out var refined) &&
+            refined is not null)
         {
             var updated = batch
                 .Select(c => refined.TryGetValue(c.Index.ToString(CultureInfo.InvariantCulture), out var text) && !string.IsNullOrWhiteSpace(text)
@@ -547,14 +534,11 @@ public sealed class TranslationPipeline
             },
             cancellationToken).ConfigureAwait(false);
 
-        var json = LlmJsonParser.ExtractJsonPayload(response.Text ?? string.Empty);
-        if (string.IsNullOrWhiteSpace(json))
+        if (!LlmJsonParser.TryDeserialize<Dictionary<string, string>>(response.Text ?? string.Empty, out var rawDict) ||
+            rawDict is null)
         {
             throw new InvalidOperationException("LLM returned empty or non-JSON translation output.");
         }
-
-        var rawDict = JsonSerializer.Deserialize<Dictionary<string, string>>(json)
-            ?? throw new InvalidOperationException("Failed to deserialize translation map.");
 
         var parsed = new Dictionary<int, string>(rawDict.Count);
         foreach (var (key, value) in rawDict)
@@ -566,30 +550,6 @@ public sealed class TranslationPipeline
         }
 
         return parsed;
-    }
-
-    private static PluginConfiguration CreateEffectiveConfiguration(PluginConfiguration configuration, string modelName)
-    {
-        if (string.Equals(modelName, configuration.MainModel.Trim(), StringComparison.Ordinal))
-        {
-            return configuration;
-        }
-
-        return new PluginConfiguration
-        {
-            BaseUrl = configuration.BaseUrl,
-            ApiKeys = configuration.ApiKeys,
-            MainModel = modelName,
-            FastModel = configuration.FastModel,
-            DefaultTargetLanguage = configuration.DefaultTargetLanguage,
-            EnableWebUiIntegration = configuration.EnableWebUiIntegration,
-            MaxConcurrency = configuration.MaxConcurrency,
-            TimeoutSeconds = configuration.TimeoutSeconds,
-            EnableRefinePass = configuration.EnableRefinePass,
-            ChunkTargetLines = configuration.ChunkTargetLines,
-            SilenceGapSeconds = configuration.SilenceGapSeconds,
-            BilingualOrder = configuration.BilingualOrder
-        };
     }
 
     private static string BuildStableSystemPrefix(
@@ -642,16 +602,6 @@ public sealed class TranslationPipeline
         return sb.ToString().TrimEnd();
     }
 
-    private static JobProgress MakeProgress(
-        Guid itemId,
-        string targetLang,
-        string modelName,
-        JobStage stage,
-        int completed,
-        int total,
-        string? message) =>
-        new(itemId, targetLang, modelName, stage, completed, total, message);
-
     private sealed class PipelineContext : IDisposable
     {
         private PipelineContext(
@@ -665,7 +615,7 @@ public sealed class TranslationPipeline
             HashSet<int> completedIndices,
             IChatClient? mainClient,
             IChatClient? fastClient,
-            bool isCacheHit)
+            IReadOnlyList<BilingualCue>? cachedCues)
         {
             Request = request;
             Configuration = configuration;
@@ -677,7 +627,7 @@ public sealed class TranslationPipeline
             CompletedIndices = completedIndices;
             MainClient = mainClient;
             FastClient = fastClient;
-            IsCacheHit = isCacheHit;
+            CachedCues = cachedCues;
         }
 
         public TranslationRequest Request { get; }
@@ -700,7 +650,9 @@ public sealed class TranslationPipeline
 
         public IChatClient? FastClient { get; }
 
-        public bool IsCacheHit { get; }
+        public IReadOnlyList<BilingualCue>? CachedCues { get; }
+
+        public bool IsCacheHit => CachedCues is not null;
 
         public int TotalCues => SourceCues.Count;
 
@@ -722,8 +674,9 @@ public sealed class TranslationPipeline
             NormalizedLanguage sourceLanguage,
             NormalizedLanguage targetLanguage,
             string modelName,
-            IReadOnlyList<SubtitleCue> sourceCues) =>
-            new(request, configuration, jobId, sourceLanguage, targetLanguage, modelName, sourceCues, new HashSet<int>(), null, null, isCacheHit: true);
+            IReadOnlyList<SubtitleCue> sourceCues,
+            IReadOnlyList<BilingualCue> cachedCues) =>
+            new(request, configuration, jobId, sourceLanguage, targetLanguage, modelName, sourceCues, new HashSet<int>(), null, null, cachedCues);
 
         public static PipelineContext CreateActive(
             TranslationRequest request,
@@ -736,12 +689,15 @@ public sealed class TranslationPipeline
             HashSet<int> completedIndices,
             IChatClient mainClient,
             IChatClient fastClient) =>
-            new(request, configuration, jobId, sourceLanguage, targetLanguage, modelName, sourceCues, completedIndices, mainClient, fastClient, isCacheHit: false);
+            new(request, configuration, jobId, sourceLanguage, targetLanguage, modelName, sourceCues, completedIndices, mainClient, fastClient, null);
 
         public void Dispose()
         {
             MainClient?.Dispose();
-            FastClient?.Dispose();
+            if (!ReferenceEquals(FastClient, MainClient))
+            {
+                FastClient?.Dispose();
+            }
         }
     }
 }

@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.SubLoom.Llm;
 using Jellyfin.Plugin.SubLoom.Storage;
@@ -24,7 +23,7 @@ public sealed partial class GlossaryExtractor : IGlossaryExtractor
 {
     private const int MaxSampleChars = 6000;
 
-    [GeneratedRegex(@"(?<=[\s,;:'""(])([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?<=[\s,;:'""(])([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)")]
     private static partial Regex MidSentenceProperNounRegex();
 
     public async Task<IReadOnlyList<GlossaryTerm>> ExtractIncrementalAsync(
@@ -155,6 +154,9 @@ public sealed partial class GlossaryExtractor : IGlossaryExtractor
             .Select(static g => g.Key)
             .Take(20);
 
+        var uniformSample = sb.ToString();
+        var addedSnippets = new List<string>();
+
         foreach (var name in recurringNames)
         {
             if (sb.Length >= charBudget)
@@ -162,7 +164,8 @@ public sealed partial class GlossaryExtractor : IGlossaryExtractor
                 break;
             }
 
-            if (sb.ToString().Contains(name, StringComparison.Ordinal))
+            if (uniformSample.Contains(name, StringComparison.Ordinal) ||
+                addedSnippets.Any(snippet => snippet.Contains(name, StringComparison.Ordinal)))
             {
                 continue;
             }
@@ -175,8 +178,10 @@ public sealed partial class GlossaryExtractor : IGlossaryExtractor
 
             var start = Math.Max(0, idx - 120);
             var len = Math.Min(260, fullText.Length - start);
+            var snippet = fullText.Substring(start, len).Trim();
+            addedSnippets.Add(snippet);
             sb.AppendLine("\n[...]");
-            sb.Append(fullText.Substring(start, len).Trim());
+            sb.Append(snippet);
         }
 
         return sb.Length > charBudget ? sb.ToString(0, charBudget) : sb.ToString();

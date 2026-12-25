@@ -67,7 +67,6 @@ public sealed class WebUiInjectionMiddleware
             var injected = InjectScriptTag(html, scriptPath);
             var outputBytes = Encoding.UTF8.GetBytes(injected);
 
-            context.Response.Headers.Remove("Content-Length");
             context.Response.ContentLength = outputBytes.Length;
             await originalBody.WriteAsync(outputBytes, context.RequestAborted).ConfigureAwait(false);
         }

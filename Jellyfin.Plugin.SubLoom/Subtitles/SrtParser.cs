@@ -5,13 +5,14 @@ namespace Jellyfin.Plugin.SubLoom.Subtitles;
 
 public static partial class SrtParser
 {
-    [GeneratedRegex(
-        @"^(?<start>\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(?<end>\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})",
-        RegexOptions.Compiled)]
+    [GeneratedRegex(@"^(?<start>\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(?<end>\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})")]
     private static partial Regex TimestampLineRegex();
 
-    [GeneratedRegex(@"<[^>]+>|\{\\[^}]+\}", RegexOptions.Compiled)]
+    [GeneratedRegex(@"<[^>]+>|\{\\[^}]+\}")]
     private static partial Regex InlineMarkupRegex();
+
+    [GeneratedRegex(@"\n{2,}")]
+    private static partial Regex BlockSplitRegex();
 
     public static IReadOnlyList<SubtitleCue> Parse(string content)
     {
@@ -21,7 +22,7 @@ public static partial class SrtParser
         }
 
         var normalized = content.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        var blocks = Regex.Split(normalized, @"\n{2,}");
+        var blocks = BlockSplitRegex().Split(normalized);
         var cues = new List<SubtitleCue>();
 
         foreach (var rawBlock in blocks)
@@ -47,13 +48,13 @@ public static partial class SrtParser
                 }
             }
 
-            if (timeMatch is null || timeLineIndex < 0 || timeLineIndex + 1 >= lines.Length)
+            if (timeMatch is null || timeLineIndex + 1 >= lines.Length)
             {
                 continue;
             }
 
-            if (!TryParseTimestamp(timeMatch.Groups["start"].Value, out var start) ||
-                !TryParseTimestamp(timeMatch.Groups["end"].Value, out var end))
+            if (!TimeSpan.TryParse(timeMatch.Groups["start"].Value.Replace(',', '.'), CultureInfo.InvariantCulture, out var start) ||
+                !TimeSpan.TryParse(timeMatch.Groups["end"].Value.Replace(',', '.'), CultureInfo.InvariantCulture, out var end))
             {
                 continue;
             }
@@ -79,40 +80,6 @@ public static partial class SrtParser
         return cues;
     }
 
-    private static string CleanTextLine(string line)
-    {
-        var stripped = InlineMarkupRegex().Replace(line, string.Empty);
-        return stripped.Trim();
-    }
-
-    private static bool TryParseTimestamp(string value, out TimeSpan result)
-    {
-        var normalized = value.Replace(',', '.');
-        var parts = normalized.Split(':');
-        if (parts.Length != 3)
-        {
-            result = TimeSpan.Zero;
-            return false;
-        }
-
-        var secParts = parts[2].Split('.');
-        if (secParts.Length != 2)
-        {
-            result = TimeSpan.Zero;
-            return false;
-        }
-
-        var msText = secParts[1].PadRight(3, '0')[..3];
-        if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var hours) ||
-            !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) ||
-            !int.TryParse(secParts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) ||
-            !int.TryParse(msText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var milliseconds))
-        {
-            result = TimeSpan.Zero;
-            return false;
-        }
-
-        result = new TimeSpan(0, hours, minutes, seconds, milliseconds);
-        return true;
-    }
+    private static string CleanTextLine(string line) =>
+        InlineMarkupRegex().Replace(line, string.Empty).Trim();
 }

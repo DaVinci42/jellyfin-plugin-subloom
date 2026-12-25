@@ -114,20 +114,8 @@ public sealed class JobCoordinator : IDisposable
 
     public void ClearFailures(Guid itemId, string? targetLanguage = null, string? modelName = null)
     {
-        var normalizedLang = string.IsNullOrWhiteSpace(targetLanguage)
-            ? null
-            : LanguageNormalizer.Normalize(targetLanguage).CanonicalCode;
-        var normalizedModel = string.IsNullOrWhiteSpace(modelName)
-            ? null
-            : modelName.Trim();
-
-        foreach (var key in _recentFailures.Keys)
-        {
-            if (MatchesFilter(key, itemId, normalizedLang, normalizedModel))
-            {
-                _recentFailures.TryRemove(key, out _);
-            }
-        }
+        var (normalizedLang, normalizedModel) = NormalizeFilter(targetLanguage, modelName);
+        ClearFailuresNormalized(itemId, normalizedLang, normalizedModel);
     }
 
     public IReadOnlyList<JobProgress> ListActiveProgress() =>
@@ -135,14 +123,8 @@ public sealed class JobCoordinator : IDisposable
 
     public int CancelMatching(Guid itemId, string? targetLanguage = null, string? modelName = null)
     {
-        var normalizedLang = string.IsNullOrWhiteSpace(targetLanguage)
-            ? null
-            : LanguageNormalizer.Normalize(targetLanguage).CanonicalCode;
-        var normalizedModel = string.IsNullOrWhiteSpace(modelName)
-            ? null
-            : modelName.Trim();
-
-        ClearFailures(itemId, normalizedLang, normalizedModel);
+        var (normalizedLang, normalizedModel) = NormalizeFilter(targetLanguage, modelName);
+        ClearFailuresNormalized(itemId, normalizedLang, normalizedModel);
 
         var cancelled = 0;
         foreach (var (key, job) in _activeJobs)
@@ -159,6 +141,21 @@ public sealed class JobCoordinator : IDisposable
 
         return cancelled;
     }
+
+    private void ClearFailuresNormalized(Guid itemId, string? normalizedLang, string? normalizedModel)
+    {
+        foreach (var key in _recentFailures.Keys)
+        {
+            if (MatchesFilter(key, itemId, normalizedLang, normalizedModel))
+            {
+                _recentFailures.TryRemove(key, out _);
+            }
+        }
+    }
+
+    private static (string? Lang, string? Model) NormalizeFilter(string? targetLanguage, string? modelName) =>
+        (string.IsNullOrWhiteSpace(targetLanguage) ? null : LanguageNormalizer.Normalize(targetLanguage).CanonicalCode,
+         string.IsNullOrWhiteSpace(modelName) ? null : modelName.Trim());
 
     public void Dispose()
     {

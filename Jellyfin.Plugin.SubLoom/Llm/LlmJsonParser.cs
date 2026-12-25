@@ -5,11 +5,32 @@ namespace Jellyfin.Plugin.SubLoom.Llm;
 
 public static partial class LlmJsonParser
 {
-    [GeneratedRegex(@"<think>.*?</think>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"<think>.*?</think>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex ThinkBlockRegex();
 
-    [GeneratedRegex(@"```(?:json)?\s*(?<body>[\s\S]*?)```", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"```(?:json)?\s*(?<body>[\s\S]*?)```", RegexOptions.IgnoreCase)]
     private static partial Regex CodeFenceRegex();
+
+    public static bool TryDeserialize<T>(string rawResponse, out T? value)
+    {
+        var json = ExtractJsonPayload(rawResponse);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            value = default;
+            return false;
+        }
+
+        try
+        {
+            value = JsonSerializer.Deserialize<T>(json);
+            return value is not null;
+        }
+        catch (JsonException)
+        {
+            value = default;
+            return false;
+        }
+    }
 
     public static string ExtractJsonPayload(string rawResponse)
     {

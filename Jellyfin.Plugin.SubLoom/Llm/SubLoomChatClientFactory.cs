@@ -1,31 +1,23 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
 using Jellyfin.Plugin.SubLoom.Configuration;
 using Microsoft.Extensions.AI;
 using OpenAI;
 
 namespace Jellyfin.Plugin.SubLoom.Llm;
 
-public enum LlmModelSlot
-{
-    Main = 0,
-    Fast = 1
-}
-
 public interface ISubLoomChatClientFactory
 {
-    IChatClient CreateClient(PluginConfiguration configuration, LlmModelSlot slot);
+    IChatClient CreateClient(PluginConfiguration configuration, string modelName);
 }
 
 public sealed class SubLoomChatClientFactory : ISubLoomChatClientFactory
 {
-    public IChatClient CreateClient(PluginConfiguration configuration, LlmModelSlot slot)
+    public IChatClient CreateClient(PluginConfiguration configuration, string modelName)
     {
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var model = slot == LlmModelSlot.Fast
-            ? configuration.EffectiveFastModel
-            : configuration.MainModel.Trim();
-
+        var model = modelName?.Trim();
         if (string.IsNullOrWhiteSpace(model))
         {
             throw new InvalidOperationException("SubLoom LLM model name is not configured.");
@@ -54,7 +46,8 @@ public sealed class SubLoomChatClientFactory : ISubLoomChatClientFactory
             var options = new OpenAIClientOptions
             {
                 Endpoint = endpoint,
-                NetworkTimeout = timeout
+                NetworkTimeout = timeout,
+                RetryPolicy = keys.Count > 1 ? new ClientRetryPolicy(maxRetries: 0) : null
             };
 
             var openAiClient = new OpenAIClient(new ApiKeyCredential(key), options);

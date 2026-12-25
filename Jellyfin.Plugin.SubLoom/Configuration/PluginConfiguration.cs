@@ -46,7 +46,6 @@ public sealed class PluginConfiguration : BasePluginConfiguration
 
         return ApiKeys
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(static key => !string.IsNullOrWhiteSpace(key))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
     }

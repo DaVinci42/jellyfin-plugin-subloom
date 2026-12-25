@@ -295,9 +295,9 @@ public sealed class TranslationPipelineTests : IDisposable
             => Task.FromResult<ExtractedSourceSubtitle?>(subtitle);
     }
 
-    private sealed class StubChatClientFactory(Func<LlmModelSlot, IChatClient> builder) : ISubLoomChatClientFactory
+    private sealed class StubChatClientFactory(Func<string, IChatClient> builder) : ISubLoomChatClientFactory
     {
-        public IChatClient CreateClient(PluginConfiguration configuration, LlmModelSlot slot) => builder(slot);
+        public IChatClient CreateClient(PluginConfiguration configuration, string modelName) => builder(modelName);
     }
 
     private sealed class StubChatClient : IChatClient

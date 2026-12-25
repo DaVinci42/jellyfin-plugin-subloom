@@ -1,7 +1,6 @@
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Entities;
 
 namespace Jellyfin.Plugin.SubLoom.Context;
 
@@ -24,17 +23,7 @@ public sealed class MetadataCollector
         int? seasonNumber = null;
         int? episodeNumber = null;
         var genres = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        if (item.Genres is not null)
-        {
-            foreach (var genre in item.Genres)
-            {
-                if (!string.IsNullOrWhiteSpace(genre))
-                {
-                    genres.Add(genre);
-                }
-            }
-        }
+        CollectGenres(item, genres);
 
         var roleNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         CollectRoles(item, roleNames);
@@ -52,17 +41,7 @@ public sealed class MetadataCollector
                 {
                     seriesName = series.Name;
                     seriesOverview = series.Overview;
-                    if (series.Genres is not null)
-                    {
-                        foreach (var genre in series.Genres)
-                        {
-                            if (!string.IsNullOrWhiteSpace(genre))
-                            {
-                                genres.Add(genre);
-                            }
-                        }
-                    }
-
+                    CollectGenres(series, genres);
                     CollectRoles(series, roleNames);
                 }
             }
@@ -84,6 +63,22 @@ public sealed class MetadataCollector
             SeriesOverview: seriesOverview,
             Genres: genres.Count > 0 ? genres.ToArray() : null,
             CharacterRoles: roleNames.Count > 0 ? roleNames.ToArray() : null);
+    }
+
+    private static void CollectGenres(BaseItem item, HashSet<string> target)
+    {
+        if (item.Genres is null)
+        {
+            return;
+        }
+
+        foreach (var genre in item.Genres)
+        {
+            if (!string.IsNullOrWhiteSpace(genre))
+            {
+                target.Add(genre);
+            }
+        }
     }
 
     private void CollectRoles(BaseItem item, HashSet<string> target)

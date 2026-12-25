@@ -87,7 +87,13 @@ public static class GlossaryFilter
         sb.AppendLine("Use matching pronouns and forms of address even when the source omits the subject.");
         foreach (var term in gendered)
         {
-            var primarySource = SplitAlternatives(term.Source)[0];
+            var alternatives = SplitAlternatives(term.Source);
+            var primarySource = alternatives.Length > 0 ? alternatives[0] : term.Source.Trim();
+            if (string.IsNullOrWhiteSpace(primarySource))
+            {
+                continue;
+            }
+
             sb.Append("  - ").Append(primarySource).Append(" (").Append(term.Target).Append("): ")
                 .AppendLine(term.Gender);
         }
@@ -141,10 +147,11 @@ public static class GlossaryFilter
             return count;
         }
 
-        var escaped = Regex.Escape(term);
-        var pattern = $@"(?<![\p{{L}}\p{{N}}_]){escaped}(?![\p{{L}}\p{{N}}_])";
-        return Regex.Count(text, pattern, RegexOptions.CultureInvariant);
+        return Regex.Count(text, BuildWordBoundaryPattern(term), RegexOptions.CultureInvariant);
     }
+
+    internal static string BuildWordBoundaryPattern(string term) =>
+        $@"(?<![\p{{L}}\p{{N}}_]){Regex.Escape(term)}(?![\p{{L}}\p{{N}}_])";
 
     public static bool ContainsCjk(string value)
     {

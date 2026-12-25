@@ -12,7 +12,6 @@
 
     const STRINGS = {
         zh: {
-            rowLabel: '双语',
             checking: '检查中...',
             unavailable: '状态不可用',
             off: '关闭',
@@ -48,7 +47,6 @@
             confirmDelete: (scope) => `确定删除${scope}的 SubLoom 缓存与 *.subloom.srt 外挂字幕？`
         },
         en: {
-            rowLabel: 'Bilingual',
             checking: 'Checking...',
             unavailable: 'Status unavailable',
             off: 'Off',
@@ -333,13 +331,6 @@
         return sep;
     }
 
-    function makeStatusSpan(text) {
-        const span = document.createElement('span');
-        span.className = 'subloom-status-text';
-        span.textContent = text;
-        return span;
-    }
-
     function formatUnsupportedText(t, status) {
         if (status.UnsupportedReason === 'bitmap_only') {
             return t.unsupportedBitmap(status.UnsupportedDetail);
@@ -399,45 +390,39 @@
             ui.progressFill.style.width = '0%';
         }
 
-        const runGenerate = async function () {
-            renderTransient(ui, t.starting);
+        const runItemAction = async function (method, pathSuffix, pendingText, failText, confirmText, onSuccess) {
+            if (confirmText && !window.confirm(confirmText)) {
+                return;
+            }
+            renderTransient(ui, pendingText);
             try {
-                await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Generate`);
-                await pollStatus(itemId, itemType, ui, true);
+                await apiRequest(method, `SubLoom/Items/${encodeURIComponent(itemId)}${pathSuffix}`);
+                await onSuccess();
             } catch (err) {
-                renderTransient(ui, t.startFailed, true);
+                renderTransient(ui, failText, true);
             }
         };
 
-        const runRefresh = async function () {
-            if (!window.confirm(t.confirmRefresh(scopeLabel))) {
-                return;
-            }
-            renderTransient(ui, t.refreshing);
-            try {
-                await apiRequest('POST', `SubLoom/Items/${encodeURIComponent(itemId)}/Refresh`);
-                await pollStatus(itemId, itemType, ui, true);
-            } catch (err) {
-                renderTransient(ui, t.refreshFailed, true);
-            }
-        };
+        const runGenerate = () => runItemAction(
+            'POST', '/Generate', t.starting, t.startFailed, null,
+            () => pollStatus(itemId, itemType, ui, true)
+        );
 
-        const runDelete = async function () {
-            if (!window.confirm(t.confirmDelete(scopeLabel))) {
-                return;
-            }
-            renderTransient(ui, t.deleting);
-            try {
-                await apiRequest('DELETE', `SubLoom/Items/${encodeURIComponent(itemId)}`);
+        const runRefresh = () => runItemAction(
+            'POST', '/Refresh', t.refreshing, t.refreshFailed, t.confirmRefresh(scopeLabel),
+            () => pollStatus(itemId, itemType, ui, true)
+        );
+
+        const runDelete = () => runItemAction(
+            'DELETE', '', t.deleting, t.deleteFailed, t.confirmDelete(scopeLabel),
+            async () => {
                 stopPolling();
                 await pollStatus(itemId, itemType, ui, false);
                 if (!isBatch) {
                     await reloadSubtitleDropdown(itemId);
                 }
-            } catch (err) {
-                renderTransient(ui, t.deleteFailed, true);
             }
-        };
+        );
 
         if (busy) {
             const ratio = isBatch ? ` (${completed}/${effectiveTotal})` : '';

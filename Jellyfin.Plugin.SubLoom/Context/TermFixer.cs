@@ -30,11 +30,31 @@ public sealed class TermFixer
             .ToArray();
 
         var updated = cues.ToArray();
-        var matchedIndices = new List<int>();
+        var reports = new List<TermFixEntryReport>();
+        var fixedCount = 0;
+        var needsReviewCount = 0;
 
+        if (mode == TermFixMode.Literal || chatClient is null)
+        {
+            for (var i = 0; i < updated.Length; i++)
+            {
+                var before = updated[i].TranslatedText;
+                var after = ApplyLiteralReplacements(before, orderedForms);
+                if (!string.Equals(before, after, StringComparison.Ordinal))
+                {
+                    updated[i] = updated[i] with { TranslatedText = after };
+                    fixedCount++;
+                    reports.Add(new TermFixEntryReport(updated[i].Index, before, after, "literal"));
+                }
+            }
+
+            return (updated, new TermFixResult(fixedCount, fixedCount, 0, reports));
+        }
+
+        var matchedIndices = new List<int>();
         for (var i = 0; i < updated.Length; i++)
         {
-            if (orderedForms.Any(pair => ContainsForm(updated[i].TranslatedText, pair.WrongForm)))
+            if (HasUnfixedWrongForm(updated[i].TranslatedText, orderedForms))
             {
                 matchedIndices.Add(i);
             }
@@ -45,23 +65,16 @@ public sealed class TermFixer
             return (updated, new TermFixResult(0, 0, 0, Array.Empty<TermFixEntryReport>()));
         }
 
-        var reports = new List<TermFixEntryReport>(matchedIndices.Count);
-        var fixedCount = 0;
-        var needsReviewCount = 0;
+        var rulesDescription = string.Join(
+            "\n",
+            rules.Select(static r => $"- Replace [{string.Join(" | ", r.WrongForms)}] with \"{r.CorrectTerm}\""));
 
-        if (mode == TermFixMode.Literal || chatClient is null)
-        {
-            foreach (var idx in matchedIndices)
-            {
-                var before = updated[idx].TranslatedText;
-                var after = ApplyLiteralReplacements(before, orderedForms);
-                updated[idx] = updated[idx] with { TranslatedText = after };
-                fixedCount++;
-                reports.Add(new TermFixEntryReport(updated[idx].Index, before, after, "literal"));
-            }
-
-            return (updated, new TermFixResult(matchedIndices.Count, fixedCount, needsReviewCount, reports));
-        }
+        var systemPrompt = $"""
+            You are performing targeted terminology correction on already-translated {targetLanguage.DisplayName} subtitles.
+            Apply ONLY the requested term replacements and adjust adjacent grammar/particles if needed so the line reads naturally.
+            Do NOT rewrite unrelated parts of the sentence.
+            Return ONLY a JSON object mapping each input cue id string to its corrected text.
+            """;
 
         const int batchSize = 12;
         for (var offset = 0; offset < matchedIndices.Count; offset += batchSize)
@@ -71,17 +84,6 @@ public sealed class TermFixer
                 pos => updated[pos].Index.ToString(CultureInfo.InvariantCulture),
                 pos => updated[pos].TranslatedText
             );
-
-            var rulesDescription = string.Join(
-                "\n",
-                rules.Select(static r => $"- Replace [{string.Join(" | ", r.WrongForms)}] with \"{r.CorrectTerm}\""));
-
-            var systemPrompt = $"""
-                You are performing targeted terminology correction on already-translated {targetLanguage.DisplayName} subtitles.
-                Apply ONLY the requested term replacements and adjust adjacent grammar/particles if needed so the line reads naturally.
-                Do NOT rewrite unrelated parts of the sentence.
-                Return ONLY a JSON object mapping each input cue id string to its corrected text.
-                """;
 
             var userPrompt = $"# RULES\n{rulesDescription}\n\n# LINES\n{JsonSerializer.Serialize(payload)}";
 
@@ -97,19 +99,7 @@ public sealed class TermFixer
                 },
                 cancellationToken).ConfigureAwait(false);
 
-            var extracted = LlmJsonParser.ExtractJsonPayload(response.Text ?? string.Empty);
-            Dictionary<string, string>? parsed = null;
-            if (!string.IsNullOrWhiteSpace(extracted))
-            {
-                try
-                {
-                    parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(extracted);
-                }
-                catch (JsonException)
-                {
-                    parsed = null;
-                }
-            }
+            LlmJsonParser.TryDeserialize<Dictionary<string, string>>(response.Text ?? string.Empty, out var parsed);
 
             foreach (var pos in batchPositions)
             {
@@ -118,7 +108,7 @@ public sealed class TermFixer
                 if (parsed is not null &&
                     parsed.TryGetValue(key, out var candidate) &&
                     !string.IsNullOrWhiteSpace(candidate) &&
-                    !orderedForms.Any(pair => ContainsForm(candidate, pair.WrongForm)))
+                    !HasUnfixedWrongForm(candidate, orderedForms))
                 {
                     var cleaned = SubtitlePostProcessor.CleanTranslatedText(candidate, targetLanguage);
                     updated[pos] = cue with { TranslatedText = cleaned };
@@ -136,16 +126,30 @@ public sealed class TermFixer
         return (updated, new TermFixResult(matchedIndices.Count, fixedCount, needsReviewCount, reports));
     }
 
-    private static bool ContainsForm(string text, string form)
+    private static bool HasUnfixedWrongForm(
+        string text,
+        IReadOnlyList<(string WrongForm, string CorrectTerm)> orderedForms)
     {
-        if (GlossaryFilter.ContainsCjk(form))
+        foreach (var (wrongForm, correctTerm) in orderedForms)
         {
-            return text.Contains(form, StringComparison.Ordinal);
+            var candidate = !string.IsNullOrEmpty(correctTerm) &&
+                            correctTerm.Contains(wrongForm, StringComparison.OrdinalIgnoreCase)
+                ? text.Replace(correctTerm, string.Empty, StringComparison.OrdinalIgnoreCase)
+                : text;
+
+            if (ContainsForm(candidate, wrongForm))
+            {
+                return true;
+            }
         }
 
-        var pattern = $@"(?<![\p{{L}}\p{{N}}_]){Regex.Escape(form)}(?![\p{{L}}\p{{N}}_])";
-        return Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return false;
     }
+
+    private static bool ContainsForm(string text, string form) =>
+        GlossaryFilter.ContainsCjk(form)
+            ? text.Contains(form, StringComparison.Ordinal)
+            : Regex.IsMatch(text, GlossaryFilter.BuildWordBoundaryPattern(form), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string ApplyLiteralReplacements(
         string text,
@@ -154,15 +158,9 @@ public sealed class TermFixer
         var current = text;
         foreach (var (wrongForm, correctTerm) in orderedForms)
         {
-            if (GlossaryFilter.ContainsCjk(wrongForm))
-            {
-                current = current.Replace(wrongForm, correctTerm, StringComparison.Ordinal);
-            }
-            else
-            {
-                var pattern = $@"(?<![\p{{L}}\p{{N}}_]){Regex.Escape(wrongForm)}(?![\p{{L}}\p{{N}}_])";
-                current = Regex.Replace(current, pattern, correctTerm, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            }
+            current = GlossaryFilter.ContainsCjk(wrongForm)
+                ? current.Replace(wrongForm, correctTerm, StringComparison.Ordinal)
+                : Regex.Replace(current, GlossaryFilter.BuildWordBoundaryPattern(wrongForm), correctTerm, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
 
         return current;

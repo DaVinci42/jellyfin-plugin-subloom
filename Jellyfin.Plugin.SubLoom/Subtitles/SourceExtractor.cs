@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.SubLoom.Subtitles;
 
@@ -52,28 +53,16 @@ public sealed class SourceExtractor : ISourceExtractor
             return null;
         }
 
-        var normalized = codec.Trim().ToLowerInvariant();
-        if (normalized.Contains("pgs", StringComparison.Ordinal))
+        var trimmed = codec.Trim();
+        var normalized = trimmed.ToLowerInvariant();
+        return normalized switch
         {
-            return "PGS";
-        }
-
-        if (normalized.Contains("dvd", StringComparison.Ordinal) || normalized.Contains("vobsub", StringComparison.Ordinal))
-        {
-            return "VobSub";
-        }
-
-        if (normalized.Contains("dvb", StringComparison.Ordinal))
-        {
-            return "DVB";
-        }
-
-        if (normalized.Contains("xsub", StringComparison.Ordinal))
-        {
-            return "XSUB";
-        }
-
-        return codec.Trim().ToUpperInvariant();
+            _ when normalized.Contains("pgs", StringComparison.Ordinal) => "PGS",
+            _ when normalized.Contains("dvd", StringComparison.Ordinal) || normalized.Contains("vobsub", StringComparison.Ordinal) => "VobSub",
+            _ when normalized.Contains("dvb", StringComparison.Ordinal) => "DVB",
+            _ when normalized.Contains("xsub", StringComparison.Ordinal) => "XSUB",
+            _ => trimmed.ToUpperInvariant()
+        };
     }
 
     public static SourceAvailability EvaluateAvailability(
@@ -346,8 +335,7 @@ public sealed class SourceExtractor : ISourceExtractor
                 continue;
             }
 
-            if (suffix.Contains("subloom", StringComparison.OrdinalIgnoreCase) ||
-                suffix.Contains("bilingual", StringComparison.OrdinalIgnoreCase))
+            if (IsGeneratedSidecarPath(file))
             {
                 continue;
             }
@@ -414,74 +402,50 @@ public sealed class SourceExtractor : ISourceExtractor
             return null;
         }
 
-        using var doc = JsonDocument.Parse(output);
-        if (!doc.RootElement.TryGetProperty("streams", out var streams) || streams.ValueKind != JsonValueKind.Array)
+        var probe = JsonSerializer.Deserialize<FfprobeOutput>(output);
+        if (probe?.Streams is not { Count: > 0 } streams)
         {
             return null;
         }
 
-        string? detectedAudioLang = preferredSourceLanguage;
+        var detectedAudioLang = preferredSourceLanguage;
         if (string.IsNullOrWhiteSpace(detectedAudioLang))
         {
-            var audioLangs = new List<(string Lang, bool IsDefault)>();
-            foreach (var stream in streams.EnumerateArray())
-            {
-                if (stream.TryGetProperty("codec_type", out var codecType) &&
-                    string.Equals(codecType.GetString(), "audio", StringComparison.OrdinalIgnoreCase))
-                {
-                    var audioLang = ReadLanguageTag(stream);
-                    if (!string.IsNullOrWhiteSpace(audioLang))
-                    {
-                        var isDefault = ReadDispositionFlag(stream, "default");
-                        audioLangs.Add((audioLang, isDefault));
-                    }
-                }
-            }
+            var audioLangs = streams
+                .Where(static s => string.Equals(s.CodecType, "audio", StringComparison.OrdinalIgnoreCase))
+                .Select(static s => (Lang: s.GetTag("language"), IsDefault: s.GetDisposition("default")))
+                .Where(static a => !string.IsNullOrWhiteSpace(a.Lang))
+                .ToList();
 
-            if (audioLangs.Any(static a => LanguageNormalizer.AreSameFamily(a.Lang, "en")))
-            {
-                detectedAudioLang = "en";
-            }
-            else
-            {
-                detectedAudioLang = audioLangs.FirstOrDefault(static a => a.IsDefault).Lang
-                    ?? audioLangs.FirstOrDefault().Lang;
-            }
+            detectedAudioLang = audioLangs.Any(static a => LanguageNormalizer.AreSameFamily(a.Lang, "en"))
+                ? "en"
+                : audioLangs.FirstOrDefault(static a => a.IsDefault).Lang ?? audioLangs.FirstOrDefault().Lang;
         }
 
         var candidates = new List<EmbeddedSubtitleStream>();
-        foreach (var stream in streams.EnumerateArray())
+        foreach (var stream in streams)
         {
-            if (!stream.TryGetProperty("codec_type", out var codecType) ||
-                !string.Equals(codecType.GetString(), "subtitle", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(stream.CodecType, "subtitle", StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(stream.CodecName) ||
+                !SupportedTextCodecs.Contains(stream.CodecName) ||
+                stream.Index is not { } streamIndex)
             {
                 continue;
             }
 
-            var codecName = stream.TryGetProperty("codec_name", out var codecProp) ? codecProp.GetString() : null;
-            if (string.IsNullOrWhiteSpace(codecName) || !SupportedTextCodecs.Contains(codecName))
-            {
-                continue;
-            }
-
-            if (!stream.TryGetProperty("index", out var indexProp) || !indexProp.TryGetInt32(out var streamIndex))
-            {
-                continue;
-            }
-
-            var rawLang = ReadLanguageTag(stream);
+            var rawLang = stream.GetTag("language");
             if (LanguageNormalizer.AreSameFamily(rawLang, targetLanguage))
             {
                 continue;
             }
 
             var normalized = LanguageNormalizer.Normalize(rawLang);
-            var isForced = ReadDispositionFlag(stream, "forced") ||
-                           (ReadTitleTag(stream)?.Contains("forced", StringComparison.OrdinalIgnoreCase) ?? false);
+            var isForced = stream.GetDisposition("forced") ||
+                           (stream.GetTag("title")?.Contains("forced", StringComparison.OrdinalIgnoreCase) ?? false);
             var priority = ScoreLanguagePriority(
                 normalized.CanonicalCode,
                 detectedAudioLang,
-                isSrt: codecName.Equals("subrip", StringComparison.OrdinalIgnoreCase));
+                isSrt: stream.CodecName.Equals("subrip", StringComparison.OrdinalIgnoreCase));
 
             if (isForced)
             {
@@ -494,47 +458,34 @@ public sealed class SourceExtractor : ISourceExtractor
         return candidates.OrderByDescending(static candidate => candidate.Priority).FirstOrDefault();
     }
 
-    private static string? ReadLanguageTag(JsonElement stream)
+    private sealed class FfprobeOutput
     {
-        if (!stream.TryGetProperty("tags", out var tags) || tags.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        if (tags.TryGetProperty("language", out var lang) && lang.ValueKind == JsonValueKind.String)
-        {
-            return lang.GetString();
-        }
-
-        return null;
+        [JsonPropertyName("streams")]
+        public List<FfprobeStream>? Streams { get; init; }
     }
 
-    private static string? ReadTitleTag(JsonElement stream)
+    private sealed class FfprobeStream
     {
-        if (!stream.TryGetProperty("tags", out var tags) || tags.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
+        [JsonPropertyName("index")]
+        public int? Index { get; init; }
 
-        if (tags.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String)
-        {
-            return title.GetString();
-        }
+        [JsonPropertyName("codec_type")]
+        public string? CodecType { get; init; }
 
-        return null;
-    }
+        [JsonPropertyName("codec_name")]
+        public string? CodecName { get; init; }
 
-    private static bool ReadDispositionFlag(JsonElement stream, string flagName)
-    {
-        if (!stream.TryGetProperty("disposition", out var disposition) || disposition.ValueKind != JsonValueKind.Object)
-        {
-            return false;
-        }
+        [JsonPropertyName("tags")]
+        public Dictionary<string, string>? Tags { get; init; }
 
-        return disposition.TryGetProperty(flagName, out var flag) &&
-               flag.ValueKind == JsonValueKind.Number &&
-               flag.TryGetInt32(out var value) &&
-               value == 1;
+        [JsonPropertyName("disposition")]
+        public Dictionary<string, int>? Disposition { get; init; }
+
+        public string? GetTag(string key) =>
+            Tags is not null && Tags.TryGetValue(key, out var value) ? value : null;
+
+        public bool GetDisposition(string key) =>
+            Disposition is not null && Disposition.TryGetValue(key, out var value) && value == 1;
     }
 
     private static int ScoreLanguagePriority(string candidateLang, string? preferredSourceLang, bool isSrt)

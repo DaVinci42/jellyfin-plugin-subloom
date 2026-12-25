@@ -271,7 +271,7 @@ public sealed class SubLoomController : ControllerBase
 
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         using var fastClient = request.Mode == TermFixMode.Smart
-            ? _chatClientFactory.CreateClient(config, LlmModelSlot.Fast)
+            ? _chatClientFactory.CreateClient(config, config.EffectiveFastModel)
             : null;
 
         var reports = new List<object>(jobs.Count);

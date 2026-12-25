@@ -30,17 +30,17 @@ public sealed class LlmConnectionTester
     {
         ArgumentNullException.ThrowIfNull(configuration);
 
+        var mainModel = configuration.MainModel.Trim();
         var tasks = new List<Task<ModelProbeResult>>
         {
-            ProbeSlotAsync(configuration, LlmModelSlot.Main, "Main", configuration.MainModel.Trim(), cancellationToken)
+            ProbeSlotAsync(configuration, "Main", mainModel, cancellationToken)
         };
 
-        var mainModel = configuration.MainModel.Trim();
         var fastModel = configuration.EffectiveFastModel;
         if (!string.IsNullOrWhiteSpace(fastModel) &&
             !string.Equals(fastModel, mainModel, StringComparison.Ordinal))
         {
-            tasks.Add(ProbeSlotAsync(configuration, LlmModelSlot.Fast, "Fast", fastModel, cancellationToken));
+            tasks.Add(ProbeSlotAsync(configuration, "Fast", fastModel, cancellationToken));
         }
 
         var results = await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -49,7 +49,6 @@ public sealed class LlmConnectionTester
 
     private async Task<ModelProbeResult> ProbeSlotAsync(
         PluginConfiguration configuration,
-        LlmModelSlot slot,
         string slotLabel,
         string modelName,
         CancellationToken cancellationToken)
@@ -57,7 +56,7 @@ public sealed class LlmConnectionTester
         var sw = Stopwatch.StartNew();
         try
         {
-            using var client = _chatClientFactory.CreateClient(configuration, slot);
+            using var client = _chatClientFactory.CreateClient(configuration, modelName);
             var response = await client.GetResponseAsync(
                 [new ChatMessage(ChatRole.User, "Reply with OK.")],
                 new ChatOptions

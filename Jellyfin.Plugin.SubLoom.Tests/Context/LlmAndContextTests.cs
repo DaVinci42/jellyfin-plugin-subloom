@@ -111,15 +111,40 @@ public sealed class LlmAndContextTests
         var (smartCues, smartReport) = await fixer.ApplyAsync(cues, rules, TermFixMode.Smart, zh, smartClient);
         Assert.Equal(1, smartReport.FixedCount);
         Assert.Equal("卢蒙工业一直在盯着我们", smartCues[0].TranslatedText);
+
+        var substringCues = new[]
+        {
+            new BilingualCue(1, TimeSpan.Zero, TimeSpan.FromSeconds(2), "John arrived", "约翰到了")
+        };
+        var substringRules = new[] { new TermFixRule(["约翰"], "约翰·史密斯") };
+        var substringClient = new FakeChatClient((_, _) => new ChatResponse(new ChatMessage(
+            ChatRole.Assistant,
+            "{\"1\":\"约翰·史密斯到了\"}")));
+        var (subCues, subReport) = await fixer.ApplyAsync(substringCues, substringRules, TermFixMode.Smart, zh, substringClient);
+        Assert.Equal(1, subReport.FixedCount);
+        Assert.Equal("约翰·史密斯到了", subCues[0].TranslatedText);
+    }
+
+    [Fact]
+    public void GlossaryFilter_BuildCastBlock_HandlesMalformedSourceWithoutThrowing()
+    {
+        var terms = new[]
+        {
+            new GlossaryTerm("|", "空", "character", "male"),
+            new GlossaryTerm("Mark", "马克", "character", "male")
+        };
+
+        var block = GlossaryFilter.BuildCastBlock(terms);
+        Assert.Contains("Mark (马克): male", block, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task LlmConnectionTester_ProbesMainAndDistinctFastModel()
     {
-        var probedSlots = new List<LlmModelSlot>();
-        var factory = new DelegateFactory(slot =>
+        var probedModels = new List<string>();
+        var factory = new DelegateFactory(model =>
         {
-            probedSlots.Add(slot);
+            probedModels.Add(model);
             return new FakeChatClient((_, _) => new ChatResponse(new ChatMessage(ChatRole.Assistant, "OK")));
         });
 
@@ -133,7 +158,7 @@ public sealed class LlmAndContextTests
         var result = await tester.TestAsync(config);
 
         Assert.True(result.Ok);
-        Assert.Equal([LlmModelSlot.Main, LlmModelSlot.Fast], probedSlots);
+        Assert.Equal(["copilot/gemini-4-neon", "copilot/gemini-3.8-flash"], probedModels);
         Assert.Equal(2, result.Results.Count);
         Assert.All(result.Results, r => Assert.True(r.Ok));
     }
@@ -157,10 +182,10 @@ public sealed class LlmAndContextTests
         Assert.Contains("401 Unauthorized", result.Results[0].Error);
     }
 
-    private sealed class DelegateFactory(Func<LlmModelSlot, IChatClient> builder) : ISubLoomChatClientFactory
+    private sealed class DelegateFactory(Func<string, IChatClient> builder) : ISubLoomChatClientFactory
     {
-        public IChatClient CreateClient(Jellyfin.Plugin.SubLoom.Configuration.PluginConfiguration configuration, LlmModelSlot slot)
-            => builder(slot);
+        public IChatClient CreateClient(Jellyfin.Plugin.SubLoom.Configuration.PluginConfiguration configuration, string modelName)
+            => builder(modelName);
     }
 
     private sealed class FakeChatClient(Func<IEnumerable<ChatMessage>, ChatOptions?, ChatResponse> handler) : IChatClient

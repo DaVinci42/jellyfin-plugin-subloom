@@ -108,6 +108,16 @@ public sealed class SubtitleCoreTests
             Assert.Equal("en", sidecar.LanguageCode);
             Assert.Equal("sidecar:episode01.eng.srt", sidecar.Origin);
             Assert.Equal("Hello from sidecar.", sidecar.Cues[0].Text);
+
+            File.Delete(sidecarPath);
+            var generatedSidecar = Path.Combine(tempDir, "episode01.en.subloom.srt");
+            var nonGeneratedSidecar = Path.Combine(tempDir, "episode01.mybilingual.eng.srt");
+            await File.WriteAllTextAsync(generatedSidecar, "1\n00:00:00,200 --> 00:00:00,800\nGenerated.\n");
+            await File.WriteAllTextAsync(nonGeneratedSidecar, "1\n00:00:00,200 --> 00:00:00,800\nNon-generated.\n");
+
+            var picked = await extractor.ExtractAsync(mkvPath, "zh-Hans");
+            Assert.NotNull(picked);
+            Assert.Equal("sidecar:episode01.mybilingual.eng.srt", picked.Origin);
         }
         finally
         {

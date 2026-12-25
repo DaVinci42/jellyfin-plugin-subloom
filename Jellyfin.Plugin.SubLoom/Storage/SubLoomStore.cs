@@ -139,7 +139,6 @@ public sealed class SubLoomStore : ISubLoomStore, IDisposable
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 PRAGMA journal_mode = WAL;
-                PRAGMA foreign_keys = ON;
                 PRAGMA auto_vacuum = INCREMENTAL;
 
                 CREATE TABLE IF NOT EXISTS series_glossaries (
@@ -394,107 +393,73 @@ public sealed class SubLoomStore : ISubLoomStore, IDisposable
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    private const string JobSelectColumns =
+        "id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at";
+
     public async Task<TranslationJobRecord?> GetJobAsync(
         Guid itemId,
         string targetLanguage,
         string modelName,
         CancellationToken cancellationToken = default)
     {
-        await InitializeAsync(cancellationToken).ConfigureAwait(false);
-        await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
-            FROM translation_jobs
-            WHERE item_id = $itemId AND target_lang = $targetLang AND model_name = $modelName;
-            """;
-        cmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
-        cmd.Parameters.AddWithValue("$targetLang", targetLanguage);
-        cmd.Parameters.AddWithValue("$modelName", modelName.Trim());
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
-            ? ReadJobRecord(reader)
-            : null;
+        var jobs = await QueryJobsAsync(
+            "WHERE item_id = $itemId AND target_lang = $targetLang AND model_name = $modelName",
+            cmd =>
+            {
+                cmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
+                cmd.Parameters.AddWithValue("$targetLang", targetLanguage);
+                cmd.Parameters.AddWithValue("$modelName", modelName.Trim());
+            },
+            cancellationToken).ConfigureAwait(false);
+        return jobs.Count > 0 ? jobs[0] : null;
     }
 
-    public async Task<IReadOnlyList<TranslationJobRecord>> ListJobsAsync(CancellationToken cancellationToken = default)
-    {
-        await InitializeAsync(cancellationToken).ConfigureAwait(false);
-        await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
-            FROM translation_jobs
-            ORDER BY updated_at DESC;
-            """;
+    public Task<IReadOnlyList<TranslationJobRecord>> ListJobsAsync(CancellationToken cancellationToken = default) =>
+        QueryJobsAsync(null, null, cancellationToken);
 
-        var list = new List<TranslationJobRecord>();
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            list.Add(ReadJobRecord(reader));
-        }
-
-        return list;
-    }
-
-    public async Task<IReadOnlyList<TranslationJobRecord>> ListJobsByItemAsync(
+    public Task<IReadOnlyList<TranslationJobRecord>> ListJobsByItemAsync(
         Guid itemId,
         string? targetLanguage = null,
-        CancellationToken cancellationToken = default)
-    {
-        await InitializeAsync(cancellationToken).ConfigureAwait(false);
-        await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = conn.CreateCommand();
-        if (string.IsNullOrWhiteSpace(targetLanguage))
-        {
-            cmd.CommandText = """
-                SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
-                FROM translation_jobs
-                WHERE item_id = $itemId
-                ORDER BY updated_at DESC;
-                """;
-        }
-        else
-        {
-            cmd.CommandText = """
-                SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
-                FROM translation_jobs
-                WHERE item_id = $itemId AND target_lang = $targetLang
-                ORDER BY updated_at DESC;
-                """;
-            cmd.Parameters.AddWithValue("$targetLang", targetLanguage);
-        }
+        CancellationToken cancellationToken = default) =>
+        QueryJobsAsync(
+            string.IsNullOrWhiteSpace(targetLanguage)
+                ? "WHERE item_id = $itemId"
+                : "WHERE item_id = $itemId AND target_lang = $targetLang",
+            cmd =>
+            {
+                cmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
+                if (!string.IsNullOrWhiteSpace(targetLanguage))
+                {
+                    cmd.Parameters.AddWithValue("$targetLang", targetLanguage);
+                }
+            },
+            cancellationToken);
 
-        cmd.Parameters.AddWithValue("$itemId", itemId.ToString("D"));
-
-        var list = new List<TranslationJobRecord>();
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            list.Add(ReadJobRecord(reader));
-        }
-
-        return list;
-    }
-
-    public async Task<IReadOnlyList<TranslationJobRecord>> ListJobsBySeriesAsync(
+    public Task<IReadOnlyList<TranslationJobRecord>> ListJobsBySeriesAsync(
         Guid seriesId,
         string targetLanguage,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        QueryJobsAsync(
+            "WHERE series_id = $seriesId AND target_lang = $targetLang",
+            cmd =>
+            {
+                cmd.Parameters.AddWithValue("$seriesId", seriesId.ToString("D"));
+                cmd.Parameters.AddWithValue("$targetLang", targetLanguage);
+            },
+            cancellationToken);
+
+    private async Task<IReadOnlyList<TranslationJobRecord>> QueryJobsAsync(
+        string? whereClause,
+        Action<SqliteCommand>? bindParameters,
+        CancellationToken cancellationToken)
     {
         await InitializeAsync(cancellationToken).ConfigureAwait(false);
         await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, item_id, series_id, source_lang, target_lang, model_name, source_hash, status, error_message, updated_at
-            FROM translation_jobs
-            WHERE series_id = $seriesId AND target_lang = $targetLang
-            ORDER BY updated_at DESC;
-            """;
-        cmd.Parameters.AddWithValue("$seriesId", seriesId.ToString("D"));
-        cmd.Parameters.AddWithValue("$targetLang", targetLanguage);
+        cmd.CommandText = string.IsNullOrWhiteSpace(whereClause)
+            ? $"SELECT {JobSelectColumns} FROM translation_jobs ORDER BY updated_at DESC;"
+            : $"SELECT {JobSelectColumns} FROM translation_jobs {whereClause} ORDER BY updated_at DESC;";
+        bindParameters?.Invoke(cmd);
 
         var list = new List<TranslationJobRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -648,25 +613,32 @@ public sealed class SubLoomStore : ISubLoomStore, IDisposable
         await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO translation_cues (job_id, cue_index, start_ms, end_ms, source_text, translated_text)
+            VALUES ($jobId, $cueIndex, $startMs, $endMs, $sourceText, $translatedText)
+            ON CONFLICT(job_id, cue_index) DO UPDATE SET
+                start_ms = excluded.start_ms,
+                end_ms = excluded.end_ms,
+                source_text = excluded.source_text,
+                translated_text = excluded.translated_text;
+            """;
+        var pJobId = cmd.Parameters.Add("$jobId", SqliteType.Integer);
+        var pCueIndex = cmd.Parameters.Add("$cueIndex", SqliteType.Integer);
+        var pStartMs = cmd.Parameters.Add("$startMs", SqliteType.Integer);
+        var pEndMs = cmd.Parameters.Add("$endMs", SqliteType.Integer);
+        var pSourceText = cmd.Parameters.Add("$sourceText", SqliteType.Text);
+        var pTranslatedText = cmd.Parameters.Add("$translatedText", SqliteType.Text);
+        pJobId.Value = jobId;
+
         foreach (var cue in cues)
         {
-            await using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO translation_cues (job_id, cue_index, start_ms, end_ms, source_text, translated_text)
-                VALUES ($jobId, $cueIndex, $startMs, $endMs, $sourceText, $translatedText)
-                ON CONFLICT(job_id, cue_index) DO UPDATE SET
-                    start_ms = excluded.start_ms,
-                    end_ms = excluded.end_ms,
-                    source_text = excluded.source_text,
-                    translated_text = excluded.translated_text;
-                """;
-            cmd.Parameters.AddWithValue("$jobId", jobId);
-            cmd.Parameters.AddWithValue("$cueIndex", cue.Index);
-            cmd.Parameters.AddWithValue("$startMs", (long)cue.Start.TotalMilliseconds);
-            cmd.Parameters.AddWithValue("$endMs", (long)cue.End.TotalMilliseconds);
-            cmd.Parameters.AddWithValue("$sourceText", cue.SourceText);
-            cmd.Parameters.AddWithValue("$translatedText", cue.TranslatedText);
+            pCueIndex.Value = cue.Index;
+            pStartMs.Value = (long)cue.Start.TotalMilliseconds;
+            pEndMs.Value = (long)cue.End.TotalMilliseconds;
+            pSourceText.Value = cue.SourceText;
+            pTranslatedText.Value = cue.TranslatedText;
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 

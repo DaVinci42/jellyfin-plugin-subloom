@@ -14,16 +14,12 @@ public static class SubtitlePostProcessor
             .Replace('\r', '\n')
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        if (lines.Length == 0)
+        if (targetLanguage.IsCjk)
         {
-            return string.Empty;
-        }
-
-        for (var i = 0; i < lines.Length; i++)
-        {
-            lines[i] = targetLanguage.IsCjk
-                ? StripTrailingCjkPeriod(lines[i])
-                : lines[i].Trim();
+            for (var i = 0; i < lines.Length; i++)
+            {
+                lines[i] = StripTrailingCjkPeriod(lines[i]);
+            }
         }
 
         return string.Join("\n", lines);

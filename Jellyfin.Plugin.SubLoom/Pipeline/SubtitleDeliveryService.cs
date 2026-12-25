@@ -72,14 +72,7 @@ public sealed class SubtitleDeliveryService
         string? targetLanguage = null,
         CancellationToken cancellationToken = default)
     {
-        var root = _libraryManager.GetItemById(itemId);
-        if (root is null)
-        {
-            return null;
-        }
-
-        var targets = ResolveTargetVideos(root);
-        if (targets.Length == 0)
+        if (!TryResolveTargets(itemId, out var root, out var targets))
         {
             return null;
         }
@@ -193,14 +186,7 @@ public sealed class SubtitleDeliveryService
         string? targetLanguage,
         bool forceRestart)
     {
-        var root = _libraryManager.GetItemById(itemId);
-        if (root is null)
-        {
-            return 0;
-        }
-
-        var targets = ResolveTargetVideos(root);
-        if (targets.Length == 0)
+        if (!TryResolveTargets(itemId, out _, out var targets))
         {
             return 0;
         }
@@ -244,14 +230,7 @@ public sealed class SubtitleDeliveryService
         string? modelName = null,
         CancellationToken cancellationToken = default)
     {
-        var root = _libraryManager.GetItemById(itemId);
-        if (root is null)
-        {
-            return null;
-        }
-
-        var targets = ResolveTargetVideos(root);
-        if (targets.Length == 0)
+        if (!TryResolveTargets(itemId, out _, out var targets))
         {
             return null;
         }
@@ -282,21 +261,38 @@ public sealed class SubtitleDeliveryService
         return new ItemDeleteResult(cancelled, deletedJobs, deletedFiles);
     }
 
-    public static string? BuildSidecarPath(string? mediaPath, string canonicalLang)
+    public static string? BuildSidecarPath(string? mediaPath, string canonicalLang) =>
+        TrySplitMediaPath(mediaPath, out var dir, out var stem)
+            ? Path.Combine(dir, $"{stem}.{canonicalLang.ToLowerInvariant()}.{SidecarTag}.srt")
+            : null;
+
+    private bool TryResolveTargets(Guid itemId, out BaseItem root, out BaseItem[] targets)
+    {
+        var item = _libraryManager.GetItemById(itemId);
+        if (item is null)
+        {
+            root = null!;
+            targets = Array.Empty<BaseItem>();
+            return false;
+        }
+
+        root = item;
+        targets = ResolveTargetVideos(item);
+        return targets.Length > 0;
+    }
+
+    private static bool TrySplitMediaPath(string? mediaPath, out string dir, out string stem)
     {
         if (string.IsNullOrWhiteSpace(mediaPath))
         {
-            return null;
+            dir = string.Empty;
+            stem = string.Empty;
+            return false;
         }
 
-        var dir = Path.GetDirectoryName(mediaPath);
-        var stem = Path.GetFileNameWithoutExtension(mediaPath);
-        if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(stem))
-        {
-            return null;
-        }
-
-        return Path.Combine(dir, $"{stem}.{canonicalLang.ToLowerInvariant()}.{SidecarTag}.srt");
+        dir = Path.GetDirectoryName(mediaPath) ?? string.Empty;
+        stem = Path.GetFileNameWithoutExtension(mediaPath);
+        return !string.IsNullOrWhiteSpace(dir) && !string.IsNullOrWhiteSpace(stem);
     }
 
     private async Task SaveSidecarAndRefreshAsync(
@@ -342,14 +338,7 @@ public sealed class SubtitleDeliveryService
 
     private int DeleteSubLoomSidecars(string? mediaPath, string? canonicalLang)
     {
-        if (string.IsNullOrWhiteSpace(mediaPath))
-        {
-            return 0;
-        }
-
-        var dir = Path.GetDirectoryName(mediaPath);
-        var stem = Path.GetFileNameWithoutExtension(mediaPath);
-        if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(stem) || !Directory.Exists(dir))
+        if (!TrySplitMediaPath(mediaPath, out var dir, out var stem) || !Directory.Exists(dir))
         {
             return 0;
         }
